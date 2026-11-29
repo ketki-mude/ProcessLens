@@ -1,0 +1,23 @@
+# Secrets
+.env
+
+# Go
+/bin/
+*.test
+coverage.out
+
+# Generated data (generator output, ground_truth.json from local runs)
+/data/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Node
+node_modules/
+web/dist/
+
+# OS
+.DS_Store

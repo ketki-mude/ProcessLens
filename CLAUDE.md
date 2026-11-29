@@ -1,0 +1,109 @@
+# ProcessLens
+
+ProcessLens reads business-process event logs (case, activity, timestamp, resource), discovers how the process really runs (paths, rework, delays, skipped steps), writes an editable process spec, and provides an agent that answers questions only from data it looked up through tools.
+
+The owner is learning Go with this project and will explain it in interviews. **Readable, idiomatic Go beats clever Go.** After each phase, write a short "Go concepts in this phase" note (3–5 plain-language bullets).
+
+## Stack
+
+- **Go 1.27** (min 1.22): API, generator, discovery engine, agent. `net/http` router only, no web framework.
+- **Python 3.12**: spec worker (`asyncio`, `asyncpg`, `redis` async, Google Gen AI SDK, `pytest`).
+- **PostgreSQL 16 + pgvector** (`pgvector/pgvector:pg16`), **Redis 7.4** (streams).
+- **React 19 + TypeScript + Vite**, React Flow.
+- **Gemini** via `google.golang.org/genai` (Go) and the Google Gen AI Python SDK. Model names only from `GEMINI_MODEL` / `GEMINI_EMBED_MODEL`.
+- Docker Compose, GitHub Actions. (Terraform/GCP: only if asked.)
+
+Approved Go libraries: `pgx/v5`, `golang-migrate`, `go-redis/v9`, `google.golang.org/genai`. **Ask before adding any other dependency.**
+
+## Commands
+
+```sh
+cp .env.example .env   # once; never commit .env
+make up                # start postgres (localhost:5433) + redis (localhost:6380), wait until healthy
+make down              # stop containers, keep data
+make run               # run the API on :8080 (reads .env)
+make test              # go test -race ./...
+make vet               # go vet
+make lint              # golangci-lint (config: .golangci.yml, v2 format)
+make fmt               # gofmt + goimports
+make build             # binaries into ./bin
+```
+
+Targets still to come: `generate` (Phase 1), `migrate` (Phase 2), `seed` (Phase 3).
+
+Host ports 5433/6380 are deliberate: this machine already runs Postgres and Redis on 5432/6379.
+
+## Layout
+
+```
+cmd/api/            HTTP server (main.go, config.go)
+cmd/generate/       synthetic data generator           (Phase 1)
+internal/httpapi/   routes, handlers, JSON helpers, SSE
+internal/ingest/    event ingestion                    (Phase 2)
+internal/store/     PostgreSQL access                  (Phase 2)
+internal/discovery/ discovery engine, pure Go          (Phase 3)
+internal/jobs/      Redis stream producer              (Phase 5)
+internal/agent/     agent loop, tools, LLM interface   (Phase 4)
+migrations/         SQL migrations                     (Phase 2)
+worker/             Python spec worker                 (Phase 5)
+web/                React app                          (Phase 6)
+```
+
+## Working rules
+
+1. Work in phases. Finish one, then stop and report: what was built, files changed, how to run, test output. Wait for approval before the next phase.
+2. Keep changes small enough to review in one sitting.
+3. A phase is done only when its tests pass. Run them and show the output.
+4. Never invent results. If something fails, say exactly what failed.
+5. No secrets in code. Config from environment variables; keep `.env.example` current; never commit `.env`.
+6. Keep this file updated as commands, layout or decisions change.
+7. Commit at the end of each **approved** phase (not before), with a clear commit message. Don't push unless asked.
+
+## Go conventions
+
+- `cmd/` for executables, `internal/` for packages. **No global variables.** Dependencies live in structs (e.g. `httpapi.Server`).
+- `main` calls `run(ctx, getenv, ...) error`; config comes from an injected `getenv` so it's testable.
+- `context.Context` is the first parameter of every request, DB and LLM call.
+- Handle every error; wrap with `fmt.Errorf("doing X: %w", err)`.
+- Small interfaces, defined where they are used (e.g. `LLM` in `internal/agent`).
+- `log/slog` JSON logging. Graceful shutdown on SIGINT/SIGTERM (10s timeout).
+- Table-driven tests. Integration tests use a real Postgres (Compose locally, a service container in CI).
+- `go vet` and `golangci-lint` must be clean.
+
+## Agreed design decisions
+
+Agreed after reviewing the brief. They fill gaps in it.
+
+- **Rework rate** = share of cases *containing* the activity where it occurs more than once. R2's 20% applies to cases that get Manager review.
+- **Extra rule R6**: ~3% of invoices over $10K skip Finance approval, so the "over $10K without Finance approval" finding has something to detect.
+- Generator details (weekend arrivals, R3×R5 overlap, which review counts for R4) get decided in Phase 1 and recorded in `ground_truth.json`.
+- **Extra endpoints** beyond the brief: list logs, approve a spec version (draft → approved), list spec versions, list proposals, get the spec for a run.
+- **Proposals** replace one named spec section; approving applies it deterministically as a new version. No LLM involved.
+- **Re-embedding**: every new spec version is chunked and embedded (worker "embed version" job).
+- **Embeddings** use a fixed size from `EMBED_DIM` (default 768; pgvector indexes cap at 2000). Go embeds `search_spec` queries with the same model and size.
+- **Agent sessions**: conversation history in Redis, with an expiry.
+- **No auth**: the actor comes from an `X-Actor` header (demo only).
+- **Agent safety**: the server binds `log_id`/`spec_id` from the request (they are not model-supplied tool args); tools return explicit "not found" results; an answer with zero tool calls is rejected.
+- **audit_log** is append-only, enforced by a DB trigger that blocks UPDATE/DELETE.
+- **Worker idempotency**: unique `(run_id, version)` plus a job id, so a redelivered job can't create a duplicate spec.
+- **Conformance rules are data** (required steps, "amount > X requires step Y"), not hard-coded logic.
+- **SSE**: per-stream write-deadline reset via `http.ResponseController`; new subscribers get current status first; runs left `running` are marked failed on startup.
+- Phases 3 and 6 are split into smaller reviewable parts. CI starts in Phase 0.
+
+## Phase status
+
+| Phase | Deliverable | Status |
+|---|---|---|
+| 0 | Skeleton, CLAUDE.md, Makefile, Compose (postgres + redis), `.env.example`, CI | done |
+| 1 | Generator + `ground_truth.json` | – |
+| 2 | Migrations + ingest API (JSON, CSV) | – |
+| 3 | Discovery engine + results + SSE | – |
+| 4 | Agent + `POST /api/ask` | – |
+| 5 | Python worker + Redis stream + embeddings | – |
+| 6 | React UI | – |
+| 7 | CI complete, README | – |
+| 8 | Firedrill evaluation | – |
+
+## Firedrill (Phase 8 only)
+
+Firedrill (https://firedrill.run, docs https://docs.firedrill.run) is configured in `.mcp.json` as the `firedrill` server (`https://mcp.firedrill.run/mcp`, Streamable HTTP, browser sign-in, no API key). **Don't use it before Phase 8.** At Phase 8, read their docs first and check how the runner reaches a local API before suggesting a tunnel. Start with one scenario run 3 times.
