@@ -27,9 +27,10 @@ make vet               # go vet
 make lint              # golangci-lint (config: .golangci.yml, v2 format)
 make fmt               # gofmt + goimports
 make build             # binaries into ./bin
+make generate          # data/events.csv + data/ground_truth.json (CASES=3000 SEED=42 by default)
 ```
 
-Targets still to come: `generate` (Phase 1), `migrate` (Phase 2), `seed` (Phase 3).
+Targets still to come: `migrate` (Phase 2), `seed` (Phase 3).
 
 Host ports 5433/6380 are deliberate: this machine already runs Postgres and Redis on 5432/6379.
 
@@ -37,7 +38,9 @@ Host ports 5433/6380 are deliberate: this machine already runs Postgres and Redi
 
 ```
 cmd/api/            HTTP server (main.go, config.go)
-cmd/generate/       synthetic data generator           (Phase 1)
+cmd/generate/       generator CLI (flags, file writing)
+internal/eventlog/  Event type + CSV format shared by generator, ingest, discovery
+internal/generator/ synthetic invoice log + ground truth (pure Go, no I/O)
 internal/httpapi/   routes, handlers, JSON helpers, SSE
 internal/ingest/    event ingestion                    (Phase 2)
 internal/store/     PostgreSQL access                  (Phase 2)
@@ -58,6 +61,7 @@ web/                React app                          (Phase 6)
 5. No secrets in code. Config from environment variables; keep `.env.example` current; never commit `.env`.
 6. Keep this file updated as commands, layout or decisions change.
 7. Commit at the end of each **approved** phase (not before), with a clear commit message. Don't push unless asked.
+8. Commit messages and PR descriptions contain only a description of the change: **no attribution lines** (no `Co-Authored-By: Claude`, no "Generated with Claude Code", no `Claude-Session:` link). A local `.git/hooks/commit-msg` strips them as a backup.
 
 ## Go conventions
 
@@ -76,7 +80,16 @@ Agreed after reviewing the brief. They fill gaps in it.
 
 - **Rework rate** = share of cases *containing* the activity where it occurs more than once. R2's 20% applies to cases that get Manager review.
 - **Extra rule R6**: ~3% of invoices over $10K skip Finance approval, so the "over $10K without Finance approval" finding has something to detect.
-- Generator details (weekend arrivals, R3×R5 overlap, which review counts for R4) get decided in Phase 1 and recorded in `ground_truth.json`.
+- **Generator (Phase 1)**, all parameters in `generator.Config` and echoed in `ground_truth.json`:
+  - Arrivals Mon–Fri 08:00–18:00 UTC, 25 per business day from `-start` (default 2026-01-05). All times UTC.
+  - Amounts log-uniform $100–$50,000 (~25% over $10K). "Over $10K" means strictly `> 10000.00`.
+  - R2: 20% of *reviewed* invoices are sent back once; the same manager reviews again ~1 day later.
+  - R3: Finance approval comes after the last Manager review (or right after receipt if the review was skipped).
+  - R4: measured from Invoice received to the *first* Manager review, by arrival weekday: mean 48h Mon–Thu, 96h Friday.
+  - R5 and R6 are independent coin flips: a skipped-review invoice over $10K still gets Finance approval unless R6 also hits.
+  - Noise: every wait is mean × uniform(0.5, 1.5) plus 0–60 min, whole seconds.
+  - `ground_truth.json` holds configured values *and* realized counts plus R5/R6 case IDs, so Phase 3 tests can assert exact counts. Tests always regenerate data and truth together (no golden files).
+  - `-post` (send to the ingest API) is added in Phase 2, once the endpoint exists.
 - **Extra endpoints** beyond the brief: list logs, approve a spec version (draft → approved), list spec versions, list proposals, get the spec for a run.
 - **Proposals** replace one named spec section; approving applies it deterministically as a new version. No LLM involved.
 - **Re-embedding**: every new spec version is chunked and embedded (worker "embed version" job).
@@ -95,7 +108,7 @@ Agreed after reviewing the brief. They fill gaps in it.
 | Phase | Deliverable | Status |
 |---|---|---|
 | 0 | Skeleton, CLAUDE.md, Makefile, Compose (postgres + redis), `.env.example`, CI | done |
-| 1 | Generator + `ground_truth.json` | – |
+| 1 | Generator + `ground_truth.json` | done |
 | 2 | Migrations + ingest API (JSON, CSV) | – |
 | 3 | Discovery engine + results + SSE | – |
 | 4 | Agent + `POST /api/ask` | – |
