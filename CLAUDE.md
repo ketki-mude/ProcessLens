@@ -65,13 +65,13 @@ web/                React app                          (Phase 6)
 
 ## Working rules
 
-1. Work in phases. Finish one, then stop and report: what was built, files changed, how to run, test output. Wait for approval before the next phase.
-2. Keep changes small enough to review in one sitting.
-3. A phase is done only when its tests pass. Run them and show the output.
+1. **Current mode (ship-ready push):** work through the remaining steps (see "Plan") without stopping, except (a) to confirm the Gemini model values or (b) when something is blocked or would need much more code than expected; then stop and suggest a simpler option. At the end, give a short report: what works, how to run it, test results, what's incomplete.
+2. Keep changes focused; prefer the simplest thing that fully works.
+3. A step is done only when its tests pass. Run them.
 4. Never invent results. If something fails, say exactly what failed.
 5. No secrets in code. Config from environment variables; keep `.env.example` current; never commit `.env`.
 6. Keep this file updated as commands, layout or decisions change.
-7. Commit at the end of each **approved** phase (not before), with a clear commit message. Don't push unless asked.
+7. Commit after each numbered step of the plan, with a clear commit message. Don't push unless asked.
 8. Commit messages and PR descriptions contain only a description of the change: **no attribution lines** (no `Co-Authored-By: Claude`, no "Generated with Claude Code", no `Claude-Session:` link). A local `.git/hooks/commit-msg` strips them as a backup.
 
 ## Go conventions
@@ -156,12 +156,22 @@ Agreed after reviewing the brief. They fill gaps in it.
 | 3a | Discovery engine (pure Go) + ground-truth tests | done |
 | 3b | Results tables, async runs, SSE progress, `make seed` | done |
 | 4a | Agent core: tools, loop rules, audit log, `POST /api/ask`, fake-LLM tests | done |
-| 4b | Gemini adapter + embeddings, Redis session history, one real question | – |
-| 5 | Python worker + Redis stream + embeddings | – |
-| 6 | React UI | – |
-| 7 | CI complete, README | – |
-| 8 | Firedrill evaluation | – |
 
-## Firedrill (Phase 8 only)
+## Plan (replaces the rest of the original brief, 2026-11-29)
 
-Firedrill (https://firedrill.run, docs https://docs.firedrill.run) is configured in `.mcp.json` as the `firedrill` server (`https://mcp.firedrill.run/mcp`, Streamable HTTP, browser sign-in, no API key). **Don't use it before Phase 8.** At Phase 8, read their docs first and check how the runner reaches a local API before suggesting a tunnel. Start with one scenario run 3 times.
+Goal: a complete, shareable version with a UI and a strong README.
+
+| Step | Deliverable | Status |
+|---|---|---|
+| 1 | Real model: Gemini behind `agent.LLM` (+ embedder), real agent wired into the API. No Redis session history; each question stands alone | – |
+| 2 | Python spec worker (minimal): Redis stream consumer → reads discovery results → writes the spec with Gemini → chunks + embeds → saves spec v1 → audit log. One pytest test with a fake LLM | – |
+| 3 | React 19 + TypeScript + Vite UI, plain CSS: live Pipeline bar (SSE), "Run demo" button, Process map (React Flow), Findings, Spec (+ approve/reject proposals), Ask (example chips + "How the agent got this answer"). Loading, empty and error states everywhere | – |
+| 4 | One command: `docker compose up` starts postgres, redis, api, worker, web; `make demo` starts and seeds, prints the URL. Works from a fresh clone with only `GEMINI_API_KEY` in `.env` | – |
+| 5 | README: screenshot, problem, Mermaid architecture + sequence diagrams, page screenshots (`docs/screenshots/`), 3-command quick start, R1–R6 results across 3 seeds, agent safety rules with their tests, stack, structure, tests | – |
+| 6 | Final checks: Go tests, pytest, lint, frontend build pass; CI runs all; no secrets in repo or history | – |
+
+Out of scope for now: Redis session history, Firedrill evaluation, Terraform/GCP.
+
+## Firedrill (deferred)
+
+Firedrill (https://firedrill.run, docs https://docs.firedrill.run) is configured in `.mcp.json` as the `firedrill` server (`https://mcp.firedrill.run/mcp`, Streamable HTTP, browser sign-in, no API key). It is skipped for now. When it comes back: read their docs first and check how the runner reaches a local API before suggesting a tunnel; start with one scenario run 3 times.
