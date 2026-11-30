@@ -12,11 +12,19 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/ketki-mude/processlens/internal/httpapi"
+	"github.com/ketki-mude/processlens/internal/ingest"
+	"github.com/ketki-mude/processlens/internal/store"
 )
 
-// shutdownTimeout is how long in-flight requests get to finish after a stop signal.
-const shutdownTimeout = 10 * time.Second
+const (
+	// shutdownTimeout is how long in-flight requests get to finish after a stop signal.
+	shutdownTimeout = 10 * time.Second
+	// dbConnectTimeout bounds the startup check that the database is reachable.
+	dbConnectTimeout = 5 * time.Second
+)
 
 func main() {
 	if err := run(context.Background(), os.Getenv, os.Stdout); err != nil {
@@ -39,9 +47,19 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer) erro
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	pool, err := connectDB(ctx, cfg.databaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	logger.Info("connected to database")
+
+	st := store.New(pool)
+	api := httpapi.NewServer(logger, st, ingest.NewService(st))
+
 	srv := &http.Server{
 		Addr:              cfg.addr,
-		Handler:           httpapi.NewServer(logger).Handler(),
+		Handler:           api.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -76,4 +94,22 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer) erro
 	}
 	logger.Info("http server stopped")
 	return nil
+}
+
+// connectDB opens a connection pool and checks, with a timeout, that the
+// database answers. The pool itself connects lazily, so without the ping a
+// wrong URL would only show up on the first request.
+func connectDB(ctx context.Context, url string) (*pgxpool.Pool, error) {
+	pool, err := pgxpool.New(ctx, url)
+	if err != nil {
+		return nil, fmt.Errorf("creating database pool: %w", err)
+	}
+
+	pingCtx, cancel := context.WithTimeout(ctx, dbConnectTimeout)
+	defer cancel()
+	if err := pool.Ping(pingCtx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("connecting to database: %w", err)
+	}
+	return pool, nil
 }

@@ -28,9 +28,16 @@ make lint              # golangci-lint (config: .golangci.yml, v2 format)
 make fmt               # gofmt + goimports
 make build             # binaries into ./bin
 make generate          # data/events.csv + data/ground_truth.json (CASES=3000 SEED=42 by default)
+make migrate           # apply migrations to the dev DB (official migrate/migrate image)
+make test-db           # create the processlens_test database once (integration tests need it)
+go run ./cmd/generate -post http://localhost:8080   # send a generated log to a running API
 ```
 
-Targets still to come: `migrate` (Phase 2), `seed` (Phase 3).
+Roll back one migration: `docker compose run --rm migrate down 1`. Target still to come: `seed` (Phase 3).
+
+Integration tests use `TEST_DATABASE_URL` (exported from `.env` by `make test`; set in CI) and are skipped when it is unset. They share one database and isolate by creating their own event log, so they never truncate.
+
+**Never `source .env` in a shell or print it.** Pass only the needed non-secret variables, e.g. `DATABASE_URL="$(grep '^DATABASE_URL=' .env | cut -d= -f2-)" ./bin/api`. (Sourcing once leaked an API key.)
 
 Host ports 5433/6380 are deliberate: this machine already runs Postgres and Redis on 5432/6379.
 
@@ -41,13 +48,14 @@ cmd/api/            HTTP server (main.go, config.go)
 cmd/generate/       generator CLI (flags, file writing)
 internal/eventlog/  Event type + CSV format shared by generator, ingest, discovery
 internal/generator/ synthetic invoice log + ground truth (pure Go, no I/O)
-internal/httpapi/   routes, handlers, JSON helpers, SSE
-internal/ingest/    event ingestion                    (Phase 2)
-internal/store/     PostgreSQL access                  (Phase 2)
+internal/httpapi/   routes, handlers, JSON helpers (respond.go), SSE later
+internal/ingest/    event validation + Store interface; *store.Store satisfies it
+internal/store/     PostgreSQL access (pgx/v5, COPY for bulk inserts)
+internal/dbtest/    test helper: migrated test DB from TEST_DATABASE_URL
 internal/discovery/ discovery engine, pure Go          (Phase 3)
 internal/jobs/      Redis stream producer              (Phase 5)
 internal/agent/     agent loop, tools, LLM interface   (Phase 4)
-migrations/         SQL migrations                     (Phase 2)
+migrations/         SQL migrations (golang-migrate); each phase adds its own tables
 worker/             Python spec worker                 (Phase 5)
 web/                React app                          (Phase 6)
 ```
@@ -89,7 +97,14 @@ Agreed after reviewing the brief. They fill gaps in it.
   - R5 and R6 are independent coin flips: a skipped-review invoice over $10K still gets Finance approval unless R6 also hits.
   - Noise: every wait is mean × uniform(0.5, 1.5) plus 0–60 min, whole seconds.
   - `ground_truth.json` holds configured values *and* realized counts plus R5/R6 case IDs, so Phase 3 tests can assert exact counts. Tests always regenerate data and truth together (no golden files).
-  - `-post` (send to the ingest API) is added in Phase 2, once the endpoint exists.
+  - `-post <url>` creates a log via the API and sends events in batches of 1,000; the ground truth is still written.
+- **Ingest API (Phase 2)**:
+  - Endpoints: `POST /api/logs` `{"name"}`, `GET /api/logs`, `GET /api/logs/{id}` (with event/case counts), `POST /api/logs/{id}/events` `{"events":[...]}` (JSON, ≤16 MiB), `POST /api/logs/{id}/upload` (raw body, `Content-Type: text/csv`, ≤32 MiB).
+  - Errors are `{"error": "..."}` from handlers. Handlers return `error`; `*apiError` carries the status, anything else is logged and returned as a generic 500. (Unknown routes and wrong methods still get the mux's plain-text 404/405.)
+  - Validation lives in `internal/ingest` (required fields, length limits, UTF-8, no NUL, ≤100,000 events per request). A batch is all-or-nothing: COPY is a single statement.
+  - Attribute values are strings in JSON and CSV, stored as a jsonb object of strings.
+  - Unknown log → 404 via the foreign-key violation from COPY (no separate existence check). Re-posting a batch duplicates events (no idempotency yet).
+  - `case_id` uses `COLLATE "C"`, so `ORDER BY case_id` is byte order and matches the index.
 - **Extra endpoints** beyond the brief: list logs, approve a spec version (draft → approved), list spec versions, list proposals, get the spec for a run.
 - **Proposals** replace one named spec section; approving applies it deterministically as a new version. No LLM involved.
 - **Re-embedding**: every new spec version is chunked and embedded (worker "embed version" job).
@@ -109,7 +124,7 @@ Agreed after reviewing the brief. They fill gaps in it.
 |---|---|---|
 | 0 | Skeleton, CLAUDE.md, Makefile, Compose (postgres + redis), `.env.example`, CI | done |
 | 1 | Generator + `ground_truth.json` | done |
-| 2 | Migrations + ingest API (JSON, CSV) | – |
+| 2 | Migrations + ingest API (JSON, CSV) | done |
 | 3 | Discovery engine + results + SSE | – |
 | 4 | Agent + `POST /api/ask` | – |
 | 5 | Python worker + Redis stream + embeddings | – |

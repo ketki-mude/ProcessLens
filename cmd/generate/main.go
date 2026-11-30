@@ -1,33 +1,46 @@
-// Command generate writes a synthetic invoice-approval event log as CSV,
-// plus a ground_truth.json that describes the rules built into it.
+// Command generate writes a synthetic invoice-approval event log as CSV (or
+// posts it to the ingest API), plus a ground_truth.json that describes the
+// rules built into it.
 package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ketki-mude/processlens/internal/eventlog"
 	"github.com/ketki-mude/processlens/internal/generator"
 )
 
+// postTimeout bounds each HTTP request made by -post.
+const postTimeout = 30 * time.Second
+
 func main() {
-	if err := run(os.Args[1:], os.Stderr); err != nil {
+	// Ctrl+C cancels ctx, which stops any in-flight -post request.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := run(ctx, os.Args[1:], os.Stderr)
+	stop()
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "generate: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-// run parses args, generates the log and writes both files. It uses its own
-// FlagSet instead of the global flag functions, so it can be tested.
-func run(args []string, stderr io.Writer) error {
+// run parses args, generates the log and writes or posts it. It uses its
+// own FlagSet instead of the global flag functions, so it can be tested.
+func run(ctx context.Context, args []string, stderr io.Writer) error {
 	defaults := generator.DefaultConfig()
 
 	fs := flag.NewFlagSet("generate", flag.ContinueOnError)
@@ -37,6 +50,7 @@ func run(args []string, stderr io.Writer) error {
 	start := fs.String("start", defaults.Start.Format(time.DateOnly), "first arrival date, YYYY-MM-DD (UTC)")
 	out := fs.String("out", "data/events.csv", "path of the CSV event log to write")
 	truthPath := fs.String("truth", "", "path of the ground truth JSON (default: ground_truth.json next to -out)")
+	postURL := fs.String("post", "", "base URL of the ingest API (e.g. http://localhost:8080); send events there instead of writing the CSV")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -66,13 +80,27 @@ func run(args []string, stderr io.Writer) error {
 		return fmt.Errorf("generating event log: %w", err)
 	}
 
-	err = writeFile(*out, func(w io.Writer) error {
-		return eventlog.WriteCSV(w, generator.AttributeKeys(), res.Events)
-	})
-	if err != nil {
-		return err
+	logger := slog.New(slog.NewTextHandler(stderr, nil))
+
+	if *postURL != "" {
+		name := fmt.Sprintf("Invoice approval (seed %d, %d cases)", cfg.Seed, cfg.Cases)
+		client := &http.Client{Timeout: postTimeout}
+		logID, err := postEvents(ctx, client, strings.TrimRight(*postURL, "/"), name, res.Events)
+		if err != nil {
+			return err
+		}
+		logger.Info("posted event log", "log_id", logID, "cases", res.Truth.Cases, "events", res.Truth.Events, "seed", cfg.Seed)
+	} else {
+		err = writeFile(*out, func(w io.Writer) error {
+			return eventlog.WriteCSV(w, generator.AttributeKeys(), res.Events)
+		})
+		if err != nil {
+			return err
+		}
+		logger.Info("wrote event log", "csv", *out, "cases", res.Truth.Cases, "events", res.Truth.Events, "seed", cfg.Seed)
 	}
 
+	// The ground truth is written in both modes: tests and the evaluation need it.
 	err = writeFile(*truthPath, func(w io.Writer) error {
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
@@ -81,11 +109,7 @@ func run(args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-
-	logger := slog.New(slog.NewTextHandler(stderr, nil))
-	logger.Info("wrote event log",
-		"cases", res.Truth.Cases, "events", res.Truth.Events, "seed", cfg.Seed,
-		"csv", *out, "truth", *truthPath)
+	logger.Info("wrote ground truth", "path", *truthPath)
 	return nil
 }
 

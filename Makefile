@@ -4,7 +4,7 @@
 export
 
 .DEFAULT_GOAL := help
-.PHONY: help up down logs run generate build test vet lint fmt tidy
+.PHONY: help up down logs migrate test-db run generate build test vet lint fmt tidy
 
 # Generator settings; override like `make generate CASES=500 SEED=7`.
 CASES ?= 3000
@@ -21,6 +21,15 @@ down: ## Stop containers (data volumes are kept)
 
 logs: ## Follow container logs
 	docker compose logs -f
+
+migrate: ## Apply database migrations to the dev database
+	docker compose run --rm migrate up
+
+test-db: ## Create the integration-test database if it doesn't exist
+	@docker compose exec -T postgres psql -U $(POSTGRES_USER) -d $(POSTGRES_DB) -tAc \
+		"SELECT 1 FROM pg_database WHERE datname = 'processlens_test'" | grep -q 1 \
+		|| docker compose exec -T postgres createdb -U $(POSTGRES_USER) processlens_test
+	@echo "test database processlens_test is ready"
 
 run: ## Run the API server on this machine
 	go run ./cmd/api

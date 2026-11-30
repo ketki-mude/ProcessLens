@@ -1,14 +1,16 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 )
 
 // config holds the settings the API server reads from the environment.
 type config struct {
-	addr     string
-	logLevel slog.Level
+	addr        string
+	logLevel    slog.Level
+	databaseURL string // contains a password: never log it
 }
 
 // loadConfig builds a config from environment variables, using defaults for
@@ -28,6 +30,11 @@ func loadConfig(getenv func(string) string) (config, error) {
 		if err := cfg.logLevel.UnmarshalText([]byte(v)); err != nil {
 			return config{}, fmt.Errorf("parsing LOG_LEVEL %q: %w", v, err)
 		}
+	}
+
+	cfg.databaseURL = getenv("DATABASE_URL")
+	if cfg.databaseURL == "" {
+		return config{}, errors.New("DATABASE_URL is required")
 	}
 
 	return cfg, nil

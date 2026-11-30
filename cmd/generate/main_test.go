@@ -15,7 +15,7 @@ func TestRunSameSeedWritesIdenticalFiles(t *testing.T) {
 	generate := func(name, seed string) (csvOut, truthOut []byte) {
 		t.Helper()
 		out := filepath.Join(dir, name, "events.csv")
-		if err := run([]string{"-cases", "300", "-seed", seed, "-out", out}, io.Discard); err != nil {
+		if err := run(t.Context(), []string{"-cases", "300", "-seed", seed, "-out", out}, io.Discard); err != nil {
 			t.Fatalf("run(seed %s) error: %v", seed, err)
 		}
 		return readFile(t, out), readFile(t, filepath.Join(dir, name, "ground_truth.json"))
@@ -53,7 +53,7 @@ func TestRunRejectsBadInput(t *testing.T) {
 			// -out goes first: flag parsing stops at the first non-flag argument.
 			args := append([]string{"-out", out}, tt.args...)
 
-			if err := run(args, io.Discard); err == nil {
+			if err := run(t.Context(), args, io.Discard); err == nil {
 				t.Errorf("run(%v) error = nil, want an error", tt.args)
 			}
 		})

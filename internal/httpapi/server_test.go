@@ -36,7 +36,7 @@ func TestRoutes(t *testing.T) {
 		},
 	}
 
-	handler := NewServer(slog.New(slog.DiscardHandler)).Handler()
+	handler := NewServer(slog.New(slog.DiscardHandler), newFakeLogStore(), &fakeIngester{}).Handler()
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

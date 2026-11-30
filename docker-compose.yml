@@ -33,6 +33,22 @@ services:
       timeout: 3s
       retries: 30
 
+  # One-off migration runner, not started by `docker compose up`.
+  # `make migrate` runs "up"; `docker compose run --rm migrate down 1` rolls back one.
+  migrate:
+    image: migrate/migrate:v4.20.1
+    profiles: ["tools"]
+    volumes:
+      - ./migrations:/migrations:ro
+    entrypoint:
+      - migrate
+      - -path=/migrations
+      - -database=postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
+    command: ["up"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 volumes:
   pgdata:
   redisdata:
