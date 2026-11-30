@@ -24,6 +24,8 @@ cp .env.example .env   # for local development; never commit .env
 make up                # start only postgres (localhost:5433) + redis (localhost:6380), for running the API/tests locally
 make down              # stop containers, keep data
 make run               # run the API on :8080 (reads .env)
+make worker            # run the Python spec worker locally (reads .env)
+make web               # run the UI dev server on http://localhost:3000
 make test              # go test -race ./...
 make vet               # go vet
 make lint              # golangci-lint (config: .golangci.yml, v2 format)
@@ -192,7 +194,7 @@ Goal: a complete, shareable version with a UI and a strong README.
 | 2 | Python spec worker (minimal): Redis stream consumer → reads discovery results → writes the spec with Gemini → chunks + embeds → saves spec v1 → audit log. One pytest test with a fake LLM | done |
 | 3 | React 19 + TypeScript + Vite UI, plain CSS: live Pipeline bar (SSE), "Run demo" button, Process map (React Flow), Findings, Spec (+ approve/reject proposals), Ask (example chips + "How the agent got this answer"). Loading, empty and error states everywhere | done |
 | 4 | One command: `docker compose up` starts postgres, redis, api, worker, web; `make demo` starts and seeds, prints the URL. Works from a fresh clone with only `GEMINI_API_KEY` in `.env` | done |
-| 5 | README: screenshot, problem, Mermaid architecture + sequence diagrams, page screenshots (`docs/screenshots/`), 3-command quick start, R1–R6 results across 3 seeds, agent safety rules with their tests, stack, structure, tests | – |
+| 5 | README: screenshot, problem, Mermaid architecture + sequence diagrams, page screenshots (`docs/screenshots/`), 3-command quick start, R1–R6 results across 3 seeds, agent safety rules with their tests, stack, structure, tests | done |
 | 6 | Final checks: Go tests, pytest, lint, frontend build pass; CI runs all; no secrets in repo or history | – |
 
 Out of scope for now: Redis session history, Firedrill evaluation, Terraform/GCP.

@@ -4,7 +4,7 @@
 export
 
 .DEFAULT_GOAL := help
-.PHONY: help demo up down logs migrate test-db run generate seed build test test-go test-worker vet lint fmt tidy
+.PHONY: help demo up down logs migrate test-db run worker web generate seed build test test-go test-worker vet lint fmt tidy
 
 # Generator settings; override like `make generate CASES=500 SEED=7`.
 CASES ?= 3000
@@ -47,6 +47,12 @@ test-db: ## Create the integration-test database if it doesn't exist
 
 run: ## Run the API server on this machine
 	go run ./cmd/api
+
+worker: ## Run the Python spec worker on this machine
+	cd worker && (test -d .venv || python3 -m venv .venv) && .venv/bin/pip install -q -r requirements.txt && .venv/bin/python -m processlens_worker
+
+web: ## Run the UI dev server on http://localhost:3000 (proxies /api to :8080)
+	cd web && (test -d node_modules || npm ci) && npx vite
 
 generate: ## Write data/events.csv and data/ground_truth.json (CASES, SEED)
 	go run ./cmd/generate -cases $(CASES) -seed $(SEED) -out data/events.csv

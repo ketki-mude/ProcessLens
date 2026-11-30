@@ -24,7 +24,7 @@ const pages = [
   { name: 'process-map', hash: '#/map?step=Manager%20review', ready: `document.querySelectorAll('.flow-node').length >= 6 && document.querySelector('.step-panel .bars')` },
   { name: 'findings', hash: '#/findings', ready: `document.querySelectorAll('.finding').length >= 2` },
   { name: 'spec', hash: '#/spec', ready: `document.querySelector('.spec-doc .markdown h2') && document.querySelector('.proposal')` },
-  { name: 'ask', hash: '#/ask?q=Where%20is%20the%20biggest%20delay%3F&auto=1&expand=1', ready: `document.querySelector('.trail .tool-call')`, timeoutMs: 90_000 },
+  { name: 'ask', hash: '#/ask?q=Where%20is%20the%20biggest%20delay%2C%20and%20does%20the%20day%20an%20invoice%20arrives%20matter%3F&auto=1&expand=1', ready: `document.querySelector('.trail .tool-call')`, timeoutMs: 90_000 },
 ];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
