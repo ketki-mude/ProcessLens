@@ -264,23 +264,29 @@ type NewProposal struct {
 
 // Proposal is a stored spec change proposal.
 type Proposal struct {
-	ID         int64     `json:"id" db:"id"`
-	SpecID     int64     `json:"spec_id" db:"spec_id"`
-	Section    string    `json:"section" db:"section"`
-	ChangeMD   string    `json:"change_md" db:"change_md"`
-	Reason     string    `json:"reason" db:"reason"`
-	ProposedBy string    `json:"proposed_by" db:"proposed_by"`
-	Status     string    `json:"status" db:"status"`
-	CreatedAt  time.Time `json:"created_at" db:"created_at"`
+	ID          int64      `json:"id" db:"id"`
+	SpecID      int64      `json:"spec_id" db:"spec_id"`
+	SpecVersion int        `json:"spec_version" db:"spec_version"`
+	Section     string     `json:"section" db:"section"`
+	ChangeMD    string     `json:"change_md" db:"change_md"`
+	Reason      string     `json:"reason" db:"reason"`
+	ProposedBy  string     `json:"proposed_by" db:"proposed_by"`
+	Status      string     `json:"status" db:"status"` // pending, approved or rejected
+	DecidedBy   *string    `json:"decided_by" db:"decided_by"`
+	DecidedAt   *time.Time `json:"decided_at" db:"decided_at"`
+	CreatedAt   time.Time  `json:"created_at" db:"created_at"`
 }
 
 // CreateProposal stores a pending proposal. It only inserts into
 // spec_change_proposals; the spec itself is never touched.
 func (s *Store) CreateProposal(ctx context.Context, p NewProposal) (Proposal, error) {
 	rows, err := s.pool.Query(ctx, `
-		INSERT INTO spec_change_proposals (spec_id, section, change_md, reason, proposed_by)
-		VALUES ($1, $2, $3, $4, $5)
-		RETURNING id, spec_id, section, change_md, reason, proposed_by, status, created_at`,
+		WITH inserted AS (
+		    INSERT INTO spec_change_proposals (spec_id, section, change_md, reason, proposed_by)
+		    VALUES ($1, $2, $3, $4, $5)
+		    RETURNING *
+		)
+		SELECT `+proposalColumns+` FROM inserted p JOIN specs s ON s.id = p.spec_id`,
 		p.SpecID, p.Section, p.ChangeMD, p.Reason, p.ProposedBy)
 	if err != nil {
 		return Proposal{}, fmt.Errorf("inserting proposal for spec %d: %w", p.SpecID, err)
@@ -289,6 +295,6 @@ func (s *Store) CreateProposal(ctx context.Context, p NewProposal) (Proposal, er
 	if err != nil {
 		return Proposal{}, fmt.Errorf("inserting proposal for spec %d: %w", p.SpecID, err)
 	}
-	proposal.CreatedAt = proposal.CreatedAt.UTC()
+	proposal.inUTC()
 	return proposal, nil
 }

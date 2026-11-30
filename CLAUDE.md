@@ -148,6 +148,13 @@ Agreed after reviewing the brief. They fill gaps in it.
   - The spec is saved as v1 `draft` (`created_by = spec-worker`) with chunks, a `spec.written` audit row and job status, in one transaction. A redelivered job finds the spec and does nothing (idempotent).
   - Gemini gotchas: embed **one text per request** (gemini-embedding-2 merges a list into one embedding); the Redis client's `socket_timeout` (30s) must exceed the 5s blocking read.
   - `make test-worker` (creates `worker/.venv`); `make test` runs Go and Python tests. Local run: env vars + `cd worker && .venv/bin/python -m processlens_worker`.
+- **UI (step 3)**: `web/`, React 19 + TypeScript 7 + Vite 8 + React Flow (`@xyflow/react` 13), plain CSS. No other libraries (Markdown is rendered by `src/markdown.tsx`, routing is hash-based in `src/hooks.ts`).
+  - New API for the UI: `POST /api/demo` (generate 3,000 cases, ingest, start discovery; spec queued after); `GET /api/logs/{id}/pipeline` and `/pipeline/stream` (SSE, re-reads state every 1s and sends on change; stages ingest/discovery/spec/agent with waiting|running|done|failed + detail); `GET /api/logs/{id}/spec` (latest version, versions, proposals, job); `POST /api/specs/{id}/approve` (draft → approved, audited); `POST /api/specs/{id}/proposals/{pid}/approve|reject` (approve = section replaced in the run's latest version → **new version** keeping its status, proposal marked, audited, embedding queued).
+  - `agent.ToolCallRecord` now includes `result` (exactly what the model saw), shown in "How the agent got this answer".
+  - Agent latency: `GEMINI_THINKING_LEVEL=low` (default) keeps questions at ~5–17s, inside the 30s limit; "none" sends no setting.
+  - Dev: `make run` + worker + `cd web && npx vite` (proxy `/api` → :8080). Vite listens on `localhost` (IPv6 on macOS): use `http://localhost:3000`, not 127.0.0.1.
+  - Process map layout (`ProcessMap.tsx`): columns from each activity's case-weighted average position in variants; loops back are routed above (top handles), edges that would cross a node are routed below (bottom handles). Arrowhead size is divided by stroke width (SVG markers scale with it).
+  - Screenshots: `node scripts/screenshots.mjs [base-url] [out-dir]` drives local Chrome over the DevTools protocol (SSE pages never "finish loading" for `--screenshot`). URL params for states: `#/map?step=Manager%20review`, `#/ask?q=…&auto=1&expand=1`.
 - **Extra endpoints** beyond the brief: list logs, approve a spec version (draft → approved), list spec versions, list proposals, get the spec for a run.
 - **Proposals** replace one named spec section; approving applies it deterministically as a new version. No LLM involved.
 - **Re-embedding**: every new spec version is chunked and embedded (worker "embed version" job).
@@ -180,7 +187,7 @@ Goal: a complete, shareable version with a UI and a strong README.
 |---|---|---|
 | 1 | Real model: Gemini behind `agent.LLM` (+ embedder), real agent wired into the API. No Redis session history; each question stands alone | done |
 | 2 | Python spec worker (minimal): Redis stream consumer → reads discovery results → writes the spec with Gemini → chunks + embeds → saves spec v1 → audit log. One pytest test with a fake LLM | done |
-| 3 | React 19 + TypeScript + Vite UI, plain CSS: live Pipeline bar (SSE), "Run demo" button, Process map (React Flow), Findings, Spec (+ approve/reject proposals), Ask (example chips + "How the agent got this answer"). Loading, empty and error states everywhere | – |
+| 3 | React 19 + TypeScript + Vite UI, plain CSS: live Pipeline bar (SSE), "Run demo" button, Process map (React Flow), Findings, Spec (+ approve/reject proposals), Ask (example chips + "How the agent got this answer"). Loading, empty and error states everywhere | done |
 | 4 | One command: `docker compose up` starts postgres, redis, api, worker, web; `make demo` starts and seeds, prints the URL. Works from a fresh clone with only `GEMINI_API_KEY` in `.env` | – |
 | 5 | README: screenshot, problem, Mermaid architecture + sequence diagrams, page screenshots (`docs/screenshots/`), 3-command quick start, R1–R6 results across 3 seeds, agent safety rules with their tests, stack, structure, tests | – |
 | 6 | Final checks: Go tests, pytest, lint, frontend build pass; CI runs all; no secrets in repo or history | – |

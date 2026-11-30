@@ -108,8 +108,9 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer) erro
 		Discoverer: discoveryRunner,
 		Progress:   progress,
 	}
+	deps.SpecDocs = st
 	if queue != nil {
-		deps.Specs = queue // only when set: see the typed-nil note on Deps.Agent
+		deps.SpecQueue = queue // only when set: see the typed-nil note on Deps.Agent
 	}
 	if cfg.agentEnabled() {
 		a, err := newAgent(ctx, cfg, st, logger)
@@ -193,10 +194,11 @@ func connectRedis(ctx context.Context, url string) (*redis.Client, error) {
 // available only when an embedding model is configured.
 func newAgent(ctx context.Context, cfg config, st *store.Store, logger *slog.Logger) (*agent.Agent, error) {
 	llm, err := gemini.New(ctx, gemini.Config{
-		APIKey:     cfg.geminiAPIKey,
-		Model:      cfg.geminiModel,
-		EmbedModel: cfg.geminiEmbedModel,
-		EmbedDim:   cfg.embedDim,
+		APIKey:        cfg.geminiAPIKey,
+		Model:         cfg.geminiModel,
+		EmbedModel:    cfg.geminiEmbedModel,
+		EmbedDim:      cfg.embedDim,
+		ThinkingLevel: cfg.geminiThinking,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("setting up Gemini: %w", err)

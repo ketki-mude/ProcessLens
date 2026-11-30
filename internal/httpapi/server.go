@@ -32,6 +32,7 @@ type Ingester interface {
 type RunStore interface {
 	CreateRun(ctx context.Context, logID int64) (store.Run, error)
 	GetRun(ctx context.Context, id int64) (store.Run, error)
+	LatestRun(ctx context.Context, logID int64) (store.Run, error)
 	RunEdges(ctx context.Context, runID int64) ([]discovery.Edge, error)
 	RunVariants(ctx context.Context, runID int64) ([]discovery.Variant, error)
 	RunSteps(ctx context.Context, runID int64) ([]discovery.StepStat, error)
@@ -62,6 +63,19 @@ type SpecRequester interface {
 	RequestEmbedding(ctx context.Context, specID int64) error
 }
 
+// SpecDocs reads specs and records people's decisions about them.
+// *store.Store satisfies it.
+type SpecDocs interface {
+	LatestSucceededRun(ctx context.Context, logID int64) (store.Run, error)
+	SpecVersions(ctx context.Context, runID int64) ([]store.Spec, error)
+	SpecChunkCount(ctx context.Context, specID int64) (int, error)
+	ProposalsForRun(ctx context.Context, runID int64) ([]store.Proposal, error)
+	GetSpecJob(ctx context.Context, runID int64) (store.SpecJob, error)
+	ApproveSpec(ctx context.Context, specID int64, actor string) (store.Spec, error)
+	ApproveProposal(ctx context.Context, specID, proposalID int64, actor string) (store.Spec, error)
+	RejectProposal(ctx context.Context, specID, proposalID int64, actor string) (store.Proposal, error)
+}
+
 // Deps are the Server's dependencies. A struct keeps NewServer readable as
 // the list grows, and makes each dependency's role obvious at the call site.
 type Deps struct {
@@ -75,9 +89,11 @@ type Deps struct {
 	// field unset rather than storing a nil *agent.Agent in it: an
 	// interface holding a typed nil pointer is not equal to nil.)
 	Agent Asker
-	// Specs may be left nil when Redis isn't configured; spec requests
+	// SpecQueue may be left nil when Redis isn't configured; spec requests
 	// then reply 503.
-	Specs SpecRequester
+	SpecQueue SpecRequester
+	// SpecDocs serves the Spec page. If nil, spec endpoints reply 503.
+	SpecDocs SpecDocs
 }
 
 // Server holds the dependencies HTTP handlers need, instead of globals.
@@ -89,7 +105,8 @@ type Server struct {
 	discoverer Discoverer
 	progress   ProgressFeed
 	agent      Asker
-	specs      SpecRequester
+	specQueue  SpecRequester
+	specDocs   SpecDocs
 
 	streamsClosed chan struct{} // closed by CloseStreams
 	closeOnce     sync.Once
@@ -105,7 +122,8 @@ func NewServer(d Deps) *Server {
 		discoverer:    d.Discoverer,
 		progress:      d.Progress,
 		agent:         d.Agent,
-		specs:         d.Specs,
+		specQueue:     d.SpecQueue,
+		specDocs:      d.SpecDocs,
 		streamsClosed: make(chan struct{}),
 	}
 }
@@ -130,6 +148,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/logs/{id}/events", s.handle(s.ingestEvents))
 	mux.HandleFunc("POST /api/logs/{id}/upload", s.handle(s.uploadCSV))
 	mux.HandleFunc("POST /api/logs/{id}/discover", s.handle(s.startDiscovery))
+	mux.HandleFunc("GET /api/logs/{id}/pipeline", s.handle(s.getPipeline))
+	mux.HandleFunc("GET /api/logs/{id}/pipeline/stream", s.handle(s.streamPipeline))
+	mux.HandleFunc("GET /api/logs/{id}/spec", s.handle(s.getSpecView))
+	mux.HandleFunc("POST /api/demo", s.handle(s.runDemo))
+
+	mux.HandleFunc("POST /api/specs/{id}/approve", s.handle(s.approveSpec))
+	mux.HandleFunc("POST /api/specs/{id}/proposals/{pid}/approve", s.handle(s.approveProposal))
+	mux.HandleFunc("POST /api/specs/{id}/proposals/{pid}/reject", s.handle(s.rejectProposal))
 
 	mux.HandleFunc("GET /api/runs/{id}", s.handle(s.getRun))
 	mux.HandleFunc("GET /api/runs/{id}/stream", s.handle(s.streamRun))

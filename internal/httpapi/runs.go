@@ -66,10 +66,10 @@ func (s *Server) requestSpec(w http.ResponseWriter, r *http.Request) error {
 	if run.Status != store.RunSucceeded {
 		return errorf(http.StatusConflict, "run %d has status %q; a spec can only be written for a succeeded run", run.ID, run.Status)
 	}
-	if s.specs == nil {
+	if s.specQueue == nil {
 		return errorf(http.StatusServiceUnavailable, "spec writing is not configured on this server (set REDIS_URL)")
 	}
-	if err := s.specs.RequestSpec(r.Context(), run.ID); err != nil {
+	if err := s.specQueue.RequestSpec(r.Context(), run.ID); err != nil {
 		return fmt.Errorf("queueing spec for run %d: %w", run.ID, err)
 	}
 	s.writeJSON(w, http.StatusAccepted, map[string]any{"run_id": run.ID, "status": "queued"})

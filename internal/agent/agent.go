@@ -89,6 +89,7 @@ type ToolCallRecord struct {
 	Args          json.RawMessage `json:"args"`
 	Status        string          `json:"status"`
 	ResultSummary string          `json:"result_summary"`
+	Result        json.RawMessage `json:"result"` // exactly what the model was given
 }
 
 // Ask answers one question. The loop is: send the conversation to the
@@ -206,6 +207,7 @@ func (t *turn) runCalls(ctx context.Context, calls []ToolCall) error {
 			return fmt.Errorf("recording tool call in the audit log: %w", err)
 		}
 
+		rec.Result = content
 		t.records = append(t.records, rec)
 		t.sources = append(t.sources, sources...)
 		results = append(results, ToolResult{CallID: call.ID, Name: call.Name, Content: content})

@@ -7,7 +7,7 @@ import (
 
 func TestLoadConfig(t *testing.T) {
 	const dbURL = "postgres://user:pass@localhost:5433/db"
-	base := config{addr: ":8080", logLevel: slog.LevelInfo, databaseURL: dbURL, embedDim: 768}
+	base := config{addr: ":8080", logLevel: slog.LevelInfo, databaseURL: dbURL, embedDim: 768, geminiThinking: "low"}
 
 	tests := []struct {
 		name    string
@@ -41,6 +41,11 @@ func TestLoadConfig(t *testing.T) {
 			name: "log level is case-insensitive",
 			env:  map[string]string{"LOG_LEVEL": "WARN", "DATABASE_URL": dbURL},
 			want: func(c config) config { c.logLevel = slog.LevelWarn; return c },
+		},
+		{
+			name: "thinking level can be changed or turned off",
+			env:  map[string]string{"DATABASE_URL": dbURL, "GEMINI_THINKING_LEVEL": "none"},
+			want: func(c config) config { c.geminiThinking = ""; return c },
 		},
 		{name: "invalid log level", env: map[string]string{"LOG_LEVEL": "loud", "DATABASE_URL": dbURL}, wantErr: true},
 		{name: "missing DATABASE_URL", env: map[string]string{}, wantErr: true},

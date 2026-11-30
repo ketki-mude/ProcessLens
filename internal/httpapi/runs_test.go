@@ -63,6 +63,21 @@ func (f *fakeRunStore) GetRun(_ context.Context, id int64) (store.Run, error) {
 	return r, nil
 }
 
+func (f *fakeRunStore) LatestRun(_ context.Context, logID int64) (store.Run, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var latest store.Run
+	for _, r := range f.runs {
+		if r.LogID == logID && r.ID > latest.ID {
+			latest = r
+		}
+	}
+	if latest.ID == 0 {
+		return store.Run{}, store.ErrNotFound
+	}
+	return latest, nil
+}
+
 func (f *fakeRunStore) RunEdges(context.Context, int64) ([]discovery.Edge, error) {
 	return []discovery.Edge{{From: "A", To: "B", Count: 1}}, nil
 }
@@ -111,7 +126,7 @@ func newRunTestServer(runs *fakeRunStore, d *fakeDiscoverer, feed ProgressFeed) 
 	logs.nextID = 3
 	return NewServer(Deps{
 		Logger: slog.New(slog.DiscardHandler), Logs: logs, Ingester: &fakeIngester{},
-		Runs: runs, Discoverer: d, Progress: feed, Specs: &fakeSpecs{},
+		Runs: runs, Discoverer: d, Progress: feed, SpecQueue: &fakeSpecs{},
 	})
 }
 

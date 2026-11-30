@@ -22,6 +22,7 @@ type config struct {
 	geminiAPIKey     string // secret: never log it
 	geminiModel      string
 	geminiEmbedModel string
+	geminiThinking   string // thinking level for the agent's model; "" sends none
 	embedDim         int
 }
 
@@ -45,7 +46,16 @@ func loadConfig(getenv func(string) string) (config, error) {
 		geminiAPIKey:     get("GEMINI_API_KEY"),
 		geminiModel:      get("GEMINI_MODEL"),
 		geminiEmbedModel: get("GEMINI_EMBED_MODEL"),
+		geminiThinking:   "low",
 		embedDim:         embeddingColumnSize,
+	}
+	// The agent's thinking level defaults to "low"; "none" sends no setting.
+	switch v := get("GEMINI_THINKING_LEVEL"); v {
+	case "":
+	case "none":
+		cfg.geminiThinking = ""
+	default:
+		cfg.geminiThinking = v
 	}
 
 	if v := get("API_ADDR"); v != "" {

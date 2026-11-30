@@ -109,10 +109,15 @@ func requireContentType(r *http.Request, want string) error {
 
 // pathID parses the {id} path value as a positive integer.
 func pathID(r *http.Request) (int64, error) {
-	raw := r.PathValue("id")
+	return pathInt(r, "id")
+}
+
+// pathInt parses a named path value as a positive integer.
+func pathInt(r *http.Request, name string) (int64, error) {
+	raw := r.PathValue(name)
 	id, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || id < 1 {
-		return 0, errorf(http.StatusBadRequest, "id must be a positive integer, got %q", raw)
+		return 0, errorf(http.StatusBadRequest, "%s must be a positive integer, got %q", name, raw)
 	}
 	return id, nil
 }

@@ -31,6 +31,10 @@ type Config struct {
 	// Attempts is the total number of tries for retryable errors (408, 429,
 	// 5xx), using the SDK's backoff. Zero means 3.
 	Attempts int
+	// ThinkingLevel ("minimal", "low", "medium", "high") limits how long the
+	// model reasons before answering. Empty sends no setting (for models
+	// that don't support it).
+	ThinkingLevel string
 }
 
 // Client talks to the Gemini API.
@@ -81,6 +85,11 @@ func (c *Client) Generate(ctx context.Context, req agent.Request) (agent.Reply, 
 	// Temperature is left at the model default: Google advises against
 	// lowering it for Gemini 3 and later models.
 	config := &genai.GenerateContentConfig{Tools: toTools(req.Tools)}
+	if c.cfg.ThinkingLevel != "" {
+		// Tool-grounded answers need little reasoning; a lower level keeps
+		// each round trip short enough for the agent's 30s limit.
+		config.ThinkingConfig = &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevel(strings.ToUpper(c.cfg.ThinkingLevel))}
+	}
 	if req.System != "" {
 		config.SystemInstruction = &genai.Content{Parts: []*genai.Part{{Text: req.System}}}
 	}
