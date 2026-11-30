@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -85,6 +86,51 @@ func TestPostEvents(t *testing.T) {
 	if api.batches != 3 || api.events != 2500 {
 		t.Errorf("received %d events in %d batches, want 2500 in 3", api.events, api.batches)
 	}
+}
+
+func TestDiscoverLog(t *testing.T) {
+	// fakeRunAPI starts run 3 and reports it running for two polls, then finalStatus.
+	fakeRunAPI := func(finalStatus string) *httptest.Server {
+		var mu sync.Mutex
+		polls := 0
+		mux := http.NewServeMux()
+		mux.HandleFunc("POST /api/logs/7/discover", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"id":3,"status":"queued"}`))
+		})
+		mux.HandleFunc("GET /api/runs/3", func(w http.ResponseWriter, _ *http.Request) {
+			mu.Lock()
+			polls++
+			status := "running"
+			if polls > 2 {
+				status = finalStatus
+			}
+			mu.Unlock()
+			_, _ = fmt.Fprintf(w, `{"id":3,"status":%q,"error":"boom","case_count":42}`, status)
+		})
+		srv := httptest.NewServer(mux)
+		t.Cleanup(srv.Close)
+		return srv
+	}
+
+	t.Run("waits until the run succeeds", func(t *testing.T) {
+		srv := fakeRunAPI("succeeded")
+		run, err := discoverLog(t.Context(), srv.Client(), srv.URL, 7, time.Millisecond)
+		if err != nil {
+			t.Fatalf("discoverLog() error: %v", err)
+		}
+		if run.ID != 3 || run.Status != "succeeded" || run.CaseCount != 42 {
+			t.Errorf("run = %+v, want run 3 succeeded with 42 cases", run)
+		}
+	})
+
+	t.Run("reports a failed run", func(t *testing.T) {
+		srv := fakeRunAPI("failed")
+		_, err := discoverLog(t.Context(), srv.Client(), srv.URL, 7, time.Millisecond)
+		if err == nil || !strings.Contains(err.Error(), "run 3 failed: boom") {
+			t.Errorf("discoverLog() error = %v, want it to report the failure", err)
+		}
+	})
 }
 
 func TestPostEventsReportsAPIError(t *testing.T) {

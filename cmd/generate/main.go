@@ -24,8 +24,14 @@ import (
 	"github.com/ketki-mude/processlens/internal/generator"
 )
 
-// postTimeout bounds each HTTP request made by -post.
-const postTimeout = 30 * time.Second
+const (
+	// postTimeout bounds each HTTP request made by -post.
+	postTimeout = 30 * time.Second
+	// discoverTimeout bounds the whole wait for a -discover run.
+	discoverTimeout = 5 * time.Minute
+	// discoverPollInterval is how often -discover checks the run's status.
+	discoverPollInterval = 500 * time.Millisecond
+)
 
 func main() {
 	// Ctrl+C cancels ctx, which stops any in-flight -post request.
@@ -51,6 +57,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 	out := fs.String("out", "data/events.csv", "path of the CSV event log to write")
 	truthPath := fs.String("truth", "", "path of the ground truth JSON (default: ground_truth.json next to -out)")
 	postURL := fs.String("post", "", "base URL of the ingest API (e.g. http://localhost:8080); send events there instead of writing the CSV")
+	discover := fs.Bool("discover", false, "with -post: also run discovery on the new log and wait for it to finish")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -60,6 +67,9 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected arguments: %v", fs.Args())
+	}
+	if *discover && *postURL == "" {
+		return errors.New("-discover needs -post")
 	}
 
 	startDate, err := time.Parse(time.DateOnly, *start)
@@ -85,11 +95,23 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 	if *postURL != "" {
 		name := fmt.Sprintf("Invoice approval (seed %d, %d cases)", cfg.Seed, cfg.Cases)
 		client := &http.Client{Timeout: postTimeout}
-		logID, err := postEvents(ctx, client, strings.TrimRight(*postURL, "/"), name, res.Events)
+		baseURL := strings.TrimRight(*postURL, "/")
+		logID, err := postEvents(ctx, client, baseURL, name, res.Events)
 		if err != nil {
 			return err
 		}
 		logger.Info("posted event log", "log_id", logID, "cases", res.Truth.Cases, "events", res.Truth.Events, "seed", cfg.Seed)
+
+		if *discover {
+			discoverCtx, cancel := context.WithTimeout(ctx, discoverTimeout)
+			defer cancel()
+			run, err := discoverLog(discoverCtx, client, baseURL, logID, discoverPollInterval)
+			if err != nil {
+				return err
+			}
+			logger.Info("discovery succeeded", "run_id", run.ID, "cases", run.CaseCount,
+				"results", fmt.Sprintf("%s/api/runs/%d/steps", baseURL, run.ID))
+		}
 	} else {
 		err = writeFile(*out, func(w io.Writer) error {
 			return eventlog.WriteCSV(w, generator.AttributeKeys(), res.Events)

@@ -4,11 +4,13 @@
 export
 
 .DEFAULT_GOAL := help
-.PHONY: help up down logs migrate test-db run generate build test vet lint fmt tidy
+.PHONY: help up down logs migrate test-db run generate seed build test vet lint fmt tidy
 
 # Generator settings; override like `make generate CASES=500 SEED=7`.
 CASES ?= 3000
 SEED ?= 42
+# Where `make seed` finds the running API.
+API_URL ?= http://localhost:8080
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-8s %s\n", $$1, $$2}'
@@ -36,6 +38,9 @@ run: ## Run the API server on this machine
 
 generate: ## Write data/events.csv and data/ground_truth.json (CASES, SEED)
 	go run ./cmd/generate -cases $(CASES) -seed $(SEED) -out data/events.csv
+
+seed: ## Generate a log, ingest it and run discovery via the API (start `make run` first)
+	go run ./cmd/generate -cases $(CASES) -seed $(SEED) -post $(API_URL) -discover -out data/events.csv
 
 build: ## Build all binaries into ./bin
 	go build -o bin/ ./cmd/...

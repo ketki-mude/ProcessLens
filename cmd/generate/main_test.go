@@ -45,6 +45,7 @@ func TestRunRejectsBadInput(t *testing.T) {
 		{"badly formatted start date", []string{"-start", "05/01/2026"}},
 		{"zero cases", []string{"-cases", "0"}},
 		{"unexpected argument", []string{"extra"}},
+		{"-discover without -post", []string{"-discover"}},
 	}
 
 	for _, tt := range tests {

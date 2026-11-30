@@ -24,7 +24,7 @@ import (
 // and checks that every stored event matches what was generated.
 func TestIngestGeneratedLog(t *testing.T) {
 	st := store.New(dbtest.New(t))
-	api := httptest.NewServer(httpapi.NewServer(slog.New(slog.DiscardHandler), st, ingest.NewService(st)).Handler())
+	api := httptest.NewServer(httpapi.NewServer(httpapi.Deps{Logger: slog.New(slog.DiscardHandler), Logs: st, Ingester: ingest.NewService(st)}).Handler())
 	t.Cleanup(api.Close)
 
 	gen, err := generator.Generate(generator.DefaultConfig())

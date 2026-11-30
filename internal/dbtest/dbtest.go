@@ -1,57 +1,114 @@
-// Package dbtest gives integration tests a migrated PostgreSQL database.
+// Package dbtest gives integration tests their own migrated PostgreSQL schema.
 //
-// Tests share one database and never truncate it. Each test creates its own
-// event log and only looks at rows for that log, so test packages can run
-// in parallel without interfering with each other.
+// Every call to New creates a fresh schema (a namespace inside the test
+// database), applies all migrations to it and drops it when the test ends.
+// Tests are fully isolated from each other, even when test packages run in
+// parallel, and nothing is left behind in the database.
 package dbtest
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/golang-migrate/migrate/v4"
 	// Blank imports register the "pgx5" database driver and the "file"
 	// migration source with golang-migrate (they run init functions).
 	_ "github.com/golang-migrate/migrate/v4/database/pgx/v5"
 	_ "github.com/golang-migrate/migrate/v4/source/file"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// New connects to TEST_DATABASE_URL, applies all migrations and returns a
-// pool that is closed when the test ends. If TEST_DATABASE_URL is not set,
-// the test is skipped.
+// New returns a pool connected to a new, migrated schema in the database at
+// TEST_DATABASE_URL. The schema is dropped when the test ends. If
+// TEST_DATABASE_URL is not set, the test is skipped.
 func New(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 
-	url := os.Getenv("TEST_DATABASE_URL")
-	if url == "" {
+	baseURL := os.Getenv("TEST_DATABASE_URL")
+	if baseURL == "" {
 		t.Skip("TEST_DATABASE_URL is not set; skipping integration test (run `make test`)")
 	}
 
-	if err := migrateUp(url); err != nil {
+	schema := fmt.Sprintf("test_%016x", rand.Uint64())
+	if err := createSchema(t.Context(), baseURL, schema); err != nil {
+		t.Fatalf("creating test schema (is `make up` running and `make test-db` done?): %v", err)
+	}
+	// t.Context() is already cancelled when cleanups run, so dropping the
+	// schema gets its own short-lived context.
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := dropSchema(ctx, baseURL, schema); err != nil {
+			t.Errorf("dropping test schema %s: %v", schema, err)
+		}
+	})
+
+	schemaURL, err := withSearchPath(baseURL, schema)
+	if err != nil {
+		t.Fatalf("building test database URL: %v", err)
+	}
+	if err := migrateUp(schemaURL); err != nil {
 		t.Fatalf("applying migrations: %v", err)
 	}
 
-	pool, err := pgxpool.New(t.Context(), url)
+	pool, err := pgxpool.New(t.Context(), schemaURL)
 	if err != nil {
 		t.Fatalf("connecting to test database: %v", err)
 	}
+	// Cleanups run last-registered first, so the pool closes before the
+	// schema is dropped.
 	t.Cleanup(pool.Close)
-
-	if err := pool.Ping(t.Context()); err != nil {
-		t.Fatalf("pinging test database (is `make up` running and `make test-db` done?): %v", err)
-	}
 	return pool
 }
 
+func createSchema(ctx context.Context, databaseURL, schema string) error {
+	return execOnce(ctx, databaseURL, "CREATE SCHEMA "+pgx.Identifier{schema}.Sanitize())
+}
+
+func dropSchema(ctx context.Context, databaseURL, schema string) error {
+	return execOnce(ctx, databaseURL, "DROP SCHEMA "+pgx.Identifier{schema}.Sanitize()+" CASCADE")
+}
+
+// execOnce opens a single connection, runs one statement and closes it.
+func execOnce(ctx context.Context, databaseURL, sql string) (err error) {
+	conn, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("connecting: %w", err)
+	}
+	defer func() {
+		err = errors.Join(err, conn.Close(ctx))
+	}()
+	if _, err := conn.Exec(ctx, sql); err != nil {
+		return fmt.Errorf("running %q: %w", sql, err)
+	}
+	return nil
+}
+
+// withSearchPath adds search_path=<schema> to a postgres:// URL. pgx sends
+// unknown URL parameters to the server as session settings, so every
+// connection from the pool works inside the schema.
+func withSearchPath(databaseURL, schema string) (string, error) {
+	u, err := url.Parse(databaseURL)
+	if err != nil {
+		return "", fmt.Errorf("parsing URL: %w", err)
+	}
+	q := u.Query()
+	q.Set("search_path", schema)
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}
+
 // migrateUp applies every migration in the repository's migrations folder.
-// golang-migrate takes a PostgreSQL advisory lock, so concurrent test
-// packages can call this safely.
 func migrateUp(databaseURL string) (err error) {
 	m, err := migrate.New("file://"+migrationsDir(), pgx5URL(databaseURL))
 	if err != nil {
@@ -76,11 +133,11 @@ func migrationsDir() string {
 }
 
 // pgx5URL switches a postgres:// URL to golang-migrate's pgx5:// scheme.
-func pgx5URL(url string) string {
+func pgx5URL(databaseURL string) string {
 	for _, prefix := range []string{"postgres://", "postgresql://"} {
-		if rest, ok := strings.CutPrefix(url, prefix); ok {
+		if rest, ok := strings.CutPrefix(databaseURL, prefix); ok {
 			return "pgx5://" + rest
 		}
 	}
-	return url
+	return databaseURL
 }

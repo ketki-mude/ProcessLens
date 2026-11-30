@@ -31,11 +31,12 @@ make generate          # data/events.csv + data/ground_truth.json (CASES=3000 SE
 make migrate           # apply migrations to the dev DB (official migrate/migrate image)
 make test-db           # create the processlens_test database once (integration tests need it)
 go run ./cmd/generate -post http://localhost:8080   # send a generated log to a running API
+make seed              # generate + ingest + discover through the running API (needs `make run`)
 ```
 
-Roll back one migration: `docker compose run --rm migrate down 1`. Target still to come: `seed` (Phase 3).
+Roll back one migration: `docker compose run --rm migrate down 1`.
 
-Integration tests use `TEST_DATABASE_URL` (exported from `.env` by `make test`; set in CI) and are skipped when it is unset. They share one database and isolate by creating their own event log, so they never truncate.
+Integration tests use `TEST_DATABASE_URL` (exported from `.env` by `make test`; set in CI) and are skipped when it is unset. `dbtest.New(t)` gives every test its own temporary schema (created, migrated, dropped), so tests are isolated even across parallel packages and nothing accumulates in the test database.
 
 **Never `source .env` in a shell or print it.** Pass only the needed non-secret variables, e.g. `DATABASE_URL="$(grep '^DATABASE_URL=' .env | cut -d= -f2-)" ./bin/api`. (Sourcing once leaked an API key.)
 
@@ -51,7 +52,8 @@ internal/generator/ synthetic invoice log + ground truth (pure Go, no I/O)
 internal/httpapi/   routes, handlers, JSON helpers (respond.go), SSE later
 internal/ingest/    event validation + Store interface; *store.Store satisfies it
 internal/store/     PostgreSQL access (pgx/v5, COPY for bulk inserts)
-internal/dbtest/    test helper: migrated test DB from TEST_DATABASE_URL
+internal/dbtest/    test helper: a fresh migrated schema per test (TEST_DATABASE_URL)
+internal/runner/    background discovery runs (semaphore-limited) + in-process progress Broker
 internal/discovery/ discovery engine, pure Go: Discover(events, Config) → Result
 internal/jobs/      Redis stream producer              (Phase 5)
 internal/agent/     agent loop, tools, LLM interface   (Phase 4)
@@ -116,6 +118,13 @@ Agreed after reviewing the brief. They fill gaps in it.
   - Case attributes: first value seen for each key wins. Events with equal timestamps keep input order.
   - The invoice rules live in `discovery.InvoiceApprovalConfig()`; a test checks their activity names against the generator's.
   - Sort orders are deterministic: edges and variants by count (ties by name), steps by occurrences (ties by name).
+- **Discovery runs (Phase 3b)**:
+  - Endpoints: `POST /api/logs/{id}/discover` → 202 + `Location: /api/runs/{id}` (409 if the log has no events); `GET /api/runs/{id}`; `GET /api/runs/{id}/stream` (SSE); `GET /api/runs/{id}/{edges|variants|steps|findings|patterns}` → `{"run_id", "<key>": [...], "definitions": {...}}`, 409 unless the run succeeded.
+  - Run status: `queued → running → succeeded | failed`. Results are saved in one transaction together with `succeeded`, so readers never see partial results. Every results table has `position` (engine order). `attribute_patterns` is an addition to the brief's schema.
+  - `internal/runner`: at most 2 runs at once (buffered-channel semaphore); panics fail the run instead of crashing the server; failures are recorded with a fresh context even during shutdown. Startup calls `FailStaleRuns` for runs a previous process left unfinished.
+  - SSE: subscribe *before* reading the current state (no missed final event); first event = current state; stream ends on succeeded/failed; 15s keep-alive comments; the per-stream write deadline is lifted; `CloseStreams` (via `RegisterOnShutdown`) ends streams on shutdown. If the final update was dropped, the handler re-reads it from the DB.
+  - The progress broker is in-process: with several API instances, a stream must hit the instance running the job (Redis pub/sub would lift this; not needed now).
+  - The discovery config is fixed to `InvoiceApprovalConfig()` (the only process so far).
 - **Extra endpoints** beyond the brief: list logs, approve a spec version (draft → approved), list spec versions, list proposals, get the spec for a run.
 - **Proposals** replace one named spec section; approving applies it deterministically as a new version. No LLM involved.
 - **Re-embedding**: every new spec version is chunked and embedded (worker "embed version" job).
@@ -137,8 +146,9 @@ Agreed after reviewing the brief. They fill gaps in it.
 | 1 | Generator + `ground_truth.json` | done |
 | 2 | Migrations + ingest API (JSON, CSV) | done |
 | 3a | Discovery engine (pure Go) + ground-truth tests | done |
-| 3b | Results tables, async runs, SSE progress, `make seed` | – |
-| 4 | Agent + `POST /api/ask` | – |
+| 3b | Results tables, async runs, SSE progress, `make seed` | done |
+| 4a | Agent core: tools, loop rules, audit log, `POST /api/ask`, fake-LLM tests | – |
+| 4b | Gemini adapter + embeddings, Redis session history, one real question | – |
 | 5 | Python worker + Redis stream + embeddings | – |
 | 6 | React UI | – |
 | 7 | CI complete, README | – |

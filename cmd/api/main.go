@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -14,16 +15,21 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/ketki-mude/processlens/internal/discovery"
 	"github.com/ketki-mude/processlens/internal/httpapi"
 	"github.com/ketki-mude/processlens/internal/ingest"
+	"github.com/ketki-mude/processlens/internal/runner"
 	"github.com/ketki-mude/processlens/internal/store"
 )
 
 const (
-	// shutdownTimeout is how long in-flight requests get to finish after a stop signal.
+	// shutdownTimeout is how long in-flight requests and discovery runs get
+	// to finish after a stop signal.
 	shutdownTimeout = 10 * time.Second
 	// dbConnectTimeout bounds the startup check that the database is reachable.
 	dbConnectTimeout = 5 * time.Second
+	// maxConcurrentRuns limits how many discovery runs execute at once.
+	maxConcurrentRuns = 2
 )
 
 func main() {
@@ -55,16 +61,40 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer) erro
 	logger.Info("connected to database")
 
 	st := store.New(pool)
-	api := httpapi.NewServer(logger, st, ingest.NewService(st))
+
+	// Runs still marked queued or running belonged to a previous process
+	// that stopped before finishing them; nothing will ever complete them.
+	stale, err := st.FailStaleRuns(ctx)
+	if err != nil {
+		return err
+	}
+	if stale > 0 {
+		logger.Warn("marked interrupted discovery runs as failed", "runs", stale)
+	}
+
+	progress := runner.NewBroker()
+	discoveryRunner := runner.New(st, progress, discovery.InvoiceApprovalConfig(), logger, maxConcurrentRuns)
+
+	api := httpapi.NewServer(httpapi.Deps{
+		Logger:     logger,
+		Logs:       st,
+		Ingester:   ingest.NewService(st),
+		Runs:       st,
+		Discoverer: discoveryRunner,
+		Progress:   progress,
+	})
 
 	srv := &http.Server{
 		Addr:              cfg.addr,
 		Handler:           api.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
+		WriteTimeout:      30 * time.Second, // progress streams lift this for themselves
 		IdleTimeout:       60 * time.Second,
 	}
+	// Shutdown waits for active requests; progress streams would keep it
+	// waiting, so they are told to end as soon as shutdown begins.
+	srv.RegisterOnShutdown(api.CloseStreams)
 
 	// ListenAndServe blocks, so it runs in its own goroutine. The channel is
 	// buffered so that goroutine can always send and exit, even if nobody reads.
@@ -89,11 +119,26 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer) erro
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
 	defer cancel()
 
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		return fmt.Errorf("shutting down http server: %w", err)
+	// Stop taking requests first (so no new runs start), then cancel the
+	// runs in progress and wait for them to record their outcome. Both
+	// steps always run; errors.Join reports either failure.
+	err = errors.Join(
+		wrapErr("shutting down http server", srv.Shutdown(shutdownCtx)),
+		wrapErr("stopping discovery runs", discoveryRunner.Shutdown(shutdownCtx)),
+	)
+	if err != nil {
+		return err
 	}
-	logger.Info("http server stopped")
+	logger.Info("server stopped")
 	return nil
+}
+
+// wrapErr adds context to err, keeping nil as nil.
+func wrapErr(doing string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%s: %w", doing, err)
 }
 
 // connectDB opens a connection pool and checks, with a timeout, that the

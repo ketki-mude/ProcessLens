@@ -5,8 +5,11 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"sync"
 
+	"github.com/ketki-mude/processlens/internal/discovery"
 	"github.com/ketki-mude/processlens/internal/eventlog"
+	"github.com/ketki-mude/processlens/internal/runner"
 	"github.com/ketki-mude/processlens/internal/store"
 )
 
@@ -23,16 +26,71 @@ type Ingester interface {
 	Ingest(ctx context.Context, logID int64, events []eventlog.Event) (int64, error)
 }
 
+// RunStore is the discovery-run storage the handlers need. *store.Store
+// satisfies it.
+type RunStore interface {
+	CreateRun(ctx context.Context, logID int64) (store.Run, error)
+	GetRun(ctx context.Context, id int64) (store.Run, error)
+	RunEdges(ctx context.Context, runID int64) ([]discovery.Edge, error)
+	RunVariants(ctx context.Context, runID int64) ([]discovery.Variant, error)
+	RunSteps(ctx context.Context, runID int64) ([]discovery.StepStat, error)
+	RunFindings(ctx context.Context, runID int64) ([]discovery.Finding, error)
+	RunPatterns(ctx context.Context, runID int64) ([]discovery.PatternResult, error)
+}
+
+// Discoverer starts discovery runs in the background. *runner.Runner
+// satisfies it.
+type Discoverer interface {
+	Start(runID, logID int64)
+}
+
+// ProgressFeed lets stream handlers watch a run. *runner.Broker satisfies it.
+type ProgressFeed interface {
+	Subscribe(runID int64) (updates <-chan runner.Progress, unsubscribe func())
+}
+
+// Deps are the Server's dependencies. A struct keeps NewServer readable as
+// the list grows, and makes each dependency's role obvious at the call site.
+type Deps struct {
+	Logger     *slog.Logger
+	Logs       LogStore
+	Ingester   Ingester
+	Runs       RunStore
+	Discoverer Discoverer
+	Progress   ProgressFeed
+}
+
 // Server holds the dependencies HTTP handlers need, instead of globals.
 type Server struct {
-	logger   *slog.Logger
-	logs     LogStore
-	ingester Ingester
+	logger     *slog.Logger
+	logs       LogStore
+	ingester   Ingester
+	runs       RunStore
+	discoverer Discoverer
+	progress   ProgressFeed
+
+	streamsClosed chan struct{} // closed by CloseStreams
+	closeOnce     sync.Once
 }
 
 // NewServer returns a Server with its dependencies.
-func NewServer(logger *slog.Logger, logs LogStore, ingester Ingester) *Server {
-	return &Server{logger: logger, logs: logs, ingester: ingester}
+func NewServer(d Deps) *Server {
+	return &Server{
+		logger:        d.Logger,
+		logs:          d.Logs,
+		ingester:      d.Ingester,
+		runs:          d.Runs,
+		discoverer:    d.Discoverer,
+		progress:      d.Progress,
+		streamsClosed: make(chan struct{}),
+	}
+}
+
+// CloseStreams ends every open progress stream. http.Server.Shutdown waits
+// for active requests, and streams would otherwise keep it waiting until its
+// timeout, so register this with http.Server.RegisterOnShutdown.
+func (s *Server) CloseStreams() {
+	s.closeOnce.Do(func() { close(s.streamsClosed) })
 }
 
 // Handler returns the root http.Handler with every route registered.
@@ -47,6 +105,25 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/logs/{id}", s.handle(s.getLog))
 	mux.HandleFunc("POST /api/logs/{id}/events", s.handle(s.ingestEvents))
 	mux.HandleFunc("POST /api/logs/{id}/upload", s.handle(s.uploadCSV))
+	mux.HandleFunc("POST /api/logs/{id}/discover", s.handle(s.startDiscovery))
+
+	mux.HandleFunc("GET /api/runs/{id}", s.handle(s.getRun))
+	mux.HandleFunc("GET /api/runs/{id}/stream", s.handle(s.streamRun))
+	mux.HandleFunc("GET /api/runs/{id}/edges", s.handle(func(w http.ResponseWriter, r *http.Request) error {
+		return serveResults(s, w, r, "edges", s.runs.RunEdges)
+	}))
+	mux.HandleFunc("GET /api/runs/{id}/variants", s.handle(func(w http.ResponseWriter, r *http.Request) error {
+		return serveResults(s, w, r, "variants", s.runs.RunVariants)
+	}))
+	mux.HandleFunc("GET /api/runs/{id}/steps", s.handle(func(w http.ResponseWriter, r *http.Request) error {
+		return serveResults(s, w, r, "steps", s.runs.RunSteps)
+	}))
+	mux.HandleFunc("GET /api/runs/{id}/findings", s.handle(func(w http.ResponseWriter, r *http.Request) error {
+		return serveResults(s, w, r, "findings", s.runs.RunFindings)
+	}))
+	mux.HandleFunc("GET /api/runs/{id}/patterns", s.handle(func(w http.ResponseWriter, r *http.Request) error {
+		return serveResults(s, w, r, "patterns", s.runs.RunPatterns)
+	}))
 	return mux
 }
 

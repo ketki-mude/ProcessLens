@@ -155,7 +155,7 @@ func TestLogHandlers(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			logs := newFakeLogStore()
 			logs.err = tt.storeErr
-			handler := NewServer(slog.New(slog.DiscardHandler), logs, &fakeIngester{err: tt.ingestErr}).Handler()
+			handler := NewServer(Deps{Logger: slog.New(slog.DiscardHandler), Logs: logs, Ingester: &fakeIngester{err: tt.ingestErr}}).Handler()
 
 			req := httptest.NewRequestWithContext(t.Context(), tt.method, tt.path, strings.NewReader(tt.body))
 			if tt.contentType != "" {
