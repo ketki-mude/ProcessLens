@@ -103,7 +103,8 @@ func TestRulesWithinTolerance(t *testing.T) {
 			}{
 				{"R1 standard path share", truth.StandardPath.Share, 0.45, 0.65},
 				{"R2 rework rate", truth.Rework.Rate, 0.17, 0.23},
-				{"R4 Friday / Mon-Thu review wait", truth.ReviewWait.FridayRatio, 1.7, 2.3},
+				{"R4 Friday / Mon-Thu wait, first review", truth.ReviewWait.FirstReview.FridayRatio, 1.7, 2.3},
+				{"R4 Friday / Mon-Thu wait, every review", truth.ReviewWait.EveryReview.FridayRatio, 1.7, 2.3},
 				{"R5 skipped review rate", truth.SkippedReview.Rate, 0.035, 0.065},
 				{"R6 missing finance rate", truth.MissingFinance.Rate, 0.01, 0.06},
 			}
@@ -144,8 +145,9 @@ func TestEventsMatchGroundTruth(t *testing.T) {
 
 	var standard, reviewed, sentBack, over, overWithFinance, underWithFinance int
 	var skipped, missing []string
-	var waitSum [7]float64
-	var waitCount [7]int
+	// R4 waits in hours, by arrival weekday (indexed by time.Weekday).
+	var firstSum, everySum [7]float64
+	var firstCount, everyCount [7]int
 
 	for id, evs := range cases {
 		acts := make([]string, len(evs))
@@ -184,13 +186,18 @@ func TestEventsMatchGroundTruth(t *testing.T) {
 		}
 
 		reviews := 0
-		firstReview := -1
+		day := arrival.Weekday()
 		for i, a := range acts {
-			if a == ActManagerReview {
-				reviews++
-				if firstReview < 0 {
-					firstReview = i
-				}
+			if a != ActManagerReview {
+				continue
+			}
+			reviews++
+			wait := evs[i].Timestamp.Sub(evs[i-1].Timestamp).Hours()
+			everySum[day] += wait
+			everyCount[day]++
+			if reviews == 1 {
+				firstSum[day] += wait
+				firstCount[day]++
 			}
 		}
 		switch reviews {
@@ -201,9 +208,6 @@ func TestEventsMatchGroundTruth(t *testing.T) {
 			if reviews == 2 {
 				sentBack++
 			}
-			day := arrival.Weekday()
-			waitSum[day] += evs[firstReview].Timestamp.Sub(arrival).Hours()
-			waitCount[day]++
 		default:
 			t.Errorf("%s: %d Manager reviews, want at most 2", id, reviews)
 		}
@@ -250,12 +254,32 @@ func TestEventsMatchGroundTruth(t *testing.T) {
 		t.Error("R6 missing-finance case IDs differ between events and ground truth")
 	}
 
-	// R4: mean wait per arrival weekday, recomputed from timestamps.
-	for _, day := range reviewWeekdays() {
-		got := waitSum[day] / float64(waitCount[day])
-		want := truth.ReviewWait.RealizedMeanHours[day.String()]
-		if math.Abs(got-want) > 0.01 {
-			t.Errorf("R4 %s mean wait = %.2fh from events, ground truth says %.2fh", day, got, want)
+	// R4: both wait measures, recomputed from timestamps.
+	measures := []struct {
+		name  string
+		sum   [7]float64
+		count [7]int
+		truth WaitTruth
+	}{
+		{"first review", firstSum, firstCount, truth.ReviewWait.FirstReview},
+		{"every review", everySum, everyCount, truth.ReviewWait.EveryReview},
+	}
+	for _, m := range measures {
+		var allHours float64
+		var allCount int
+		for _, day := range reviewWeekdays() {
+			allHours += m.sum[day]
+			allCount += m.count[day]
+			got := m.sum[day] / float64(m.count[day])
+			if want := m.truth.MeanHours[day.String()]; math.Abs(got-want) > 0.01 {
+				t.Errorf("R4 %s, %s: mean wait = %.2fh from events, ground truth says %.2fh", m.name, day, got, want)
+			}
+		}
+		if allCount != m.truth.Waits {
+			t.Errorf("R4 %s: %d waits in events, ground truth says %d", m.name, allCount, m.truth.Waits)
+		}
+		if got := allHours / float64(allCount); math.Abs(got-m.truth.OverallMeanHours) > 0.01 {
+			t.Errorf("R4 %s: overall mean %.2fh from events, ground truth says %.2fh", m.name, got, m.truth.OverallMeanHours)
 		}
 	}
 }

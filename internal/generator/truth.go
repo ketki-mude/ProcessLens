@@ -54,15 +54,30 @@ type FinanceTruth struct {
 	CasesUnderWithStep int     `json:"cases_under_with_step"`
 }
 
-// ReviewWaitTruth describes R4: the wait from Invoice received to the first
-// Manager review, by weekday of arrival. FridayRatio is the Friday mean
-// divided by the pooled Monday–Thursday mean.
+// ReviewWaitTruth describes R4, measured two ways. Weekdays are the weekday
+// (UTC) on which the case arrived.
+//
+//   - FirstReview is the rule as configured: the wait before each case's
+//     first Manager review.
+//   - EveryReview uses the same definition as discovery's step statistics:
+//     the wait before every Manager review, including re-reviews after a
+//     case was sent back for correction (those waits are the correction time,
+//     which does not depend on the weekday, so this average is lower).
 type ReviewWaitTruth struct {
-	Activity          string             `json:"activity"`
-	Measured          string             `json:"measured"`
-	MeanHours         map[string]float64 `json:"configured_mean_hours"`
-	RealizedMeanHours map[string]float64 `json:"realized_mean_hours"`
-	FridayRatio       float64            `json:"realized_friday_ratio"`
+	Activity    string    `json:"activity"`
+	FirstReview WaitTruth `json:"first_review"`
+	EveryReview WaitTruth `json:"every_review"`
+}
+
+// WaitTruth is one way of measuring the wait before Manager review.
+// FridayRatio is the Friday mean divided by the pooled Monday–Thursday mean.
+type WaitTruth struct {
+	Measured            string             `json:"measured"`
+	Waits               int                `json:"waits"`                           // how many waits were averaged
+	ConfiguredMeanHours map[string]float64 `json:"configured_mean_hours,omitempty"` // only for FirstReview
+	MeanHours           map[string]float64 `json:"realized_mean_hours"`
+	OverallMeanHours    float64            `json:"realized_overall_mean_hours"`
+	FridayRatio         float64            `json:"realized_friday_ratio"`
 }
 
 // SkippedReviewTruth describes R5: cases with no Manager review.
@@ -96,15 +111,52 @@ func reviewWeekdays() []time.Weekday {
 	return []time.Weekday{time.Monday, time.Tuesday, time.Wednesday, time.Thursday, time.Friday}
 }
 
+// weekdayWaits sums waits by weekday of case arrival. The arrays are
+// indexed by time.Weekday (Sunday = 0 … Saturday = 6).
+type weekdayWaits struct {
+	hours [7]float64
+	count [7]int
+}
+
+func (w *weekdayWaits) add(arrival time.Weekday, wait time.Duration) {
+	w.hours[arrival] += wait.Hours()
+	w.count[arrival]++
+}
+
+// summary turns the sums into a WaitTruth. configured may be nil.
+func (w *weekdayWaits) summary(measured string, configured map[string]float64) WaitTruth {
+	means := map[string]float64{}
+	var allHours, monThuHours float64
+	var allCount, monThuCount int
+	for _, day := range reviewWeekdays() {
+		means[day.String()] = round2(divide(w.hours[day], float64(w.count[day])))
+		allHours += w.hours[day]
+		allCount += w.count[day]
+		if day != time.Friday {
+			monThuHours += w.hours[day]
+			monThuCount += w.count[day]
+		}
+	}
+	fridayMean := divide(w.hours[time.Friday], float64(w.count[time.Friday]))
+	monThuMean := divide(monThuHours, float64(monThuCount))
+
+	return WaitTruth{
+		Measured:            measured,
+		Waits:               allCount,
+		ConfiguredMeanHours: configured,
+		MeanHours:           means,
+		OverallMeanHours:    round2(divide(allHours, float64(allCount))),
+		FridayRatio:         round4(divide(fridayMean, monThuMean)),
+	}
+}
+
 // buildTruth counts what happened across all invoices.
 func buildTruth(cfg Config, invoices []invoice, eventCount int) GroundTruth {
 	var (
 		standard, reviewed, sentBack, over, overWithFinance int
 		skippedIDs                                          = []string{}
 		missingIDs                                          = []string{}
-		// Indexed by time.Weekday (Sunday = 0 … Saturday = 6).
-		waitHoursSum [7]float64
-		waitCount    [7]int
+		firstReviewWaits, everyReviewWaits                  weekdayWaits
 	)
 
 	for _, inv := range invoices {
@@ -117,12 +169,14 @@ func buildTruth(cfg Config, invoices []invoice, eventCount int) GroundTruth {
 			skippedIDs = append(skippedIDs, inv.id)
 		} else {
 			reviewed++
+			day := inv.arrival.Weekday()
+			firstReviewWaits.add(day, inv.reviewWait)
+			everyReviewWaits.add(day, inv.reviewWait)
 			if inv.sentBack {
 				sentBack++
+				// The second review's wait starts at "Sent back for correction".
+				everyReviewWaits.add(day, inv.correctionWait)
 			}
-			day := inv.arrival.Weekday()
-			waitHoursSum[day] += inv.reviewWait.Hours()
-			waitCount[day]++
 		}
 
 		if inv.overThreshold {
@@ -136,22 +190,10 @@ func buildTruth(cfg Config, invoices []invoice, eventCount int) GroundTruth {
 	}
 
 	configuredMeans := map[string]float64{}
-	realizedMeans := map[string]float64{}
-	var monThuSum float64
-	var monThuCount int
 	for _, day := range reviewWeekdays() {
 		configuredMeans[day.String()] = round2(cfg.Waits.Review.Hours())
-		if day == time.Friday {
-			configuredMeans[day.String()] = round2(cfg.Waits.FridayReview.Hours())
-		}
-		realizedMeans[day.String()] = round2(divide(waitHoursSum[day], float64(waitCount[day])))
-		if day != time.Friday {
-			monThuSum += waitHoursSum[day]
-			monThuCount += waitCount[day]
-		}
 	}
-	fridayMean := divide(waitHoursSum[time.Friday], float64(waitCount[time.Friday]))
-	monThuMean := divide(monThuSum, float64(monThuCount))
+	configuredMeans[time.Friday.String()] = round2(cfg.Waits.FridayReview.Hours())
 
 	return GroundTruth{
 		Seed:     cfg.Seed,
@@ -184,11 +226,13 @@ func buildTruth(cfg Config, invoices []invoice, eventCount int) GroundTruth {
 			CasesUnderWithStep: 0,
 		},
 		ReviewWait: ReviewWaitTruth{
-			Activity:          ActManagerReview,
-			Measured:          "from Invoice received to the first Manager review, by weekday of arrival",
-			MeanHours:         configuredMeans,
-			RealizedMeanHours: realizedMeans,
-			FridayRatio:       round4(divide(fridayMean, monThuMean)),
+			Activity: ActManagerReview,
+			FirstReview: firstReviewWaits.summary(
+				"from Invoice received to the first Manager review of each case (the rule as configured), by weekday of case arrival",
+				configuredMeans),
+			EveryReview: everyReviewWaits.summary(
+				"from the previous event to every Manager review, including re-reviews after Sent back for correction, by weekday of case arrival (same definition as discovery's step statistics)",
+				nil),
 		},
 		SkippedReview: SkippedReviewTruth{
 			Activity:    ActManagerReview,

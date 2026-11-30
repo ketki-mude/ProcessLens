@@ -52,7 +52,7 @@ internal/httpapi/   routes, handlers, JSON helpers (respond.go), SSE later
 internal/ingest/    event validation + Store interface; *store.Store satisfies it
 internal/store/     PostgreSQL access (pgx/v5, COPY for bulk inserts)
 internal/dbtest/    test helper: migrated test DB from TEST_DATABASE_URL
-internal/discovery/ discovery engine, pure Go          (Phase 3)
+internal/discovery/ discovery engine, pure Go: Discover(events, Config) → Result
 internal/jobs/      Redis stream producer              (Phase 5)
 internal/agent/     agent loop, tools, LLM interface   (Phase 4)
 migrations/         SQL migrations (golang-migrate); each phase adds its own tables
@@ -105,6 +105,17 @@ Agreed after reviewing the brief. They fill gaps in it.
   - Attribute values are strings in JSON and CSV, stored as a jsonb object of strings.
   - Unknown log → 404 via the foreign-key violation from COPY (no separate existence check). Re-posting a batch duplicates events (no idempotency yet).
   - `case_id` uses `COLLATE "C"`, so `ORDER BY case_id` is byte order and matches the index.
+- **Discovery engine (Phase 3a)**, definitions used everywhere (agent and UI must use the same words):
+  - *Wait before a step* = time since the previous event in the same case, for **every** occurrence (so Manager review's average includes re-reviews after correction). The first event of a case has no wait. Each `StepStat` reports `repeat_occurrences` (occurrences − cases), and every `Result` carries `definitions` (`discovery.StatDefinitions()`), plain-language text the UI and agent must use to say what a number measures.
+  - `ground_truth.json` → `r4_review_wait` has two clearly labeled measures: `first_review` (the rule as configured; includes `configured_mean_hours`) and `every_review` (same definition as discovery's step stats). Discovery is tested to match `every_review` exactly. Phase 8 compares agent answers about step waits against `every_review`.
+  - *Wait by weekday* groups those waits by the weekday (UTC) of the case's first event.
+  - *Rework rate* = cases where the activity occurs more than once ÷ cases containing it.
+  - Median: average of the two middle values for even counts. p90: nearest-rank.
+  - Findings come from `Config.Rules` (data, not code): `share` = affected ÷ *applicable* cases (all cases, or only those matching the rule's condition). Zero-count findings are still reported. Samples: first 5 affected case IDs in sorted order.
+  - Attribute patterns bucket a numeric attribute with inclusive upper bounds `(lo, hi]`, matching "over $10,000" = `> 10000`. Cases without a numeric value are left out.
+  - Case attributes: first value seen for each key wins. Events with equal timestamps keep input order.
+  - The invoice rules live in `discovery.InvoiceApprovalConfig()`; a test checks their activity names against the generator's.
+  - Sort orders are deterministic: edges and variants by count (ties by name), steps by occurrences (ties by name).
 - **Extra endpoints** beyond the brief: list logs, approve a spec version (draft → approved), list spec versions, list proposals, get the spec for a run.
 - **Proposals** replace one named spec section; approving applies it deterministically as a new version. No LLM involved.
 - **Re-embedding**: every new spec version is chunked and embedded (worker "embed version" job).
@@ -125,7 +136,8 @@ Agreed after reviewing the brief. They fill gaps in it.
 | 0 | Skeleton, CLAUDE.md, Makefile, Compose (postgres + redis), `.env.example`, CI | done |
 | 1 | Generator + `ground_truth.json` | done |
 | 2 | Migrations + ingest API (JSON, CSV) | done |
-| 3 | Discovery engine + results + SSE | – |
+| 3a | Discovery engine (pure Go) + ground-truth tests | done |
+| 3b | Results tables, async runs, SSE progress, `make seed` | – |
 | 4 | Agent + `POST /api/ask` | – |
 | 5 | Python worker + Redis stream + embeddings | – |
 | 6 | React UI | – |

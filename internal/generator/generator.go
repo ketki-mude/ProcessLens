@@ -30,7 +30,7 @@ func Generate(cfg Config) (Result, error) {
 	var events []eventlog.Event
 	for i, arrival := range arrivals {
 		invoices[i] = g.newInvoice(i, arrival)
-		events = append(events, g.events(invoices[i])...)
+		events = append(events, g.events(&invoices[i])...)
 	}
 
 	return Result{
@@ -79,6 +79,7 @@ type invoice struct {
 	overThreshold  bool          // R3: amount above the Finance threshold
 	missingFinance bool          // R6: over the threshold but no Finance approval
 	reviewWait     time.Duration // R4: arrival → first Manager review (0 if skipped)
+	correctionWait time.Duration // Sent back → second Manager review (0 if not sent back)
 }
 
 // arrivals returns one arrival time per case, sorted. Invoices arrive on
@@ -122,8 +123,9 @@ func (g *generator) newInvoice(index int, arrival time.Time) invoice {
 }
 
 // events walks an invoice through the process and returns its events in
-// time order.
-func (g *generator) events(inv invoice) []eventlog.Event {
+// time order. It also records the correction wait it draws on inv, for the
+// ground truth.
+func (g *generator) events(inv *invoice) []eventlog.Event {
 	// All events of a case share one attributes map; it is never modified.
 	attrs := map[string]string{
 		AttrAmount:     formatCents(inv.amountCents),
@@ -153,7 +155,10 @@ func (g *generator) events(inv invoice) []eventlog.Event {
 		if inv.sentBack {
 			t = t.Add(g.wait(g.cfg.Waits.SendBack))
 			add(ActSentBack, manager)
-			t = t.Add(g.wait(g.cfg.Waits.Correction))
+			// Same draw, in the same order, as before: storing the value
+			// doesn't change the random sequence or the generated data.
+			inv.correctionWait = g.wait(g.cfg.Waits.Correction)
+			t = t.Add(inv.correctionWait)
 			add(ActManagerReview, manager)
 		}
 	}
