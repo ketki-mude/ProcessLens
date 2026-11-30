@@ -111,9 +111,15 @@ func newRunTestServer(runs *fakeRunStore, d *fakeDiscoverer, feed ProgressFeed) 
 	logs.nextID = 3
 	return NewServer(Deps{
 		Logger: slog.New(slog.DiscardHandler), Logs: logs, Ingester: &fakeIngester{},
-		Runs: runs, Discoverer: d, Progress: feed,
+		Runs: runs, Discoverer: d, Progress: feed, Specs: &fakeSpecs{},
 	})
 }
+
+// fakeSpecs accepts every spec request.
+type fakeSpecs struct{}
+
+func (fakeSpecs) RequestSpec(context.Context, int64) error      { return nil }
+func (fakeSpecs) RequestEmbedding(context.Context, int64) error { return nil }
 
 func TestRunHandlers(t *testing.T) {
 	tests := []struct {
@@ -148,6 +154,11 @@ func TestRunHandlers(t *testing.T) {
 			wantStatus: 409, wantBody: []string{"only available for succeeded runs"}},
 		{name: "results of a missing run", method: "GET", path: "/api/runs/99/findings",
 			wantStatus: 404, wantBody: []string{"run 99 not found"}},
+
+		{name: "request a spec", method: "POST", path: "/api/runs/1/spec",
+			wantStatus: 202, wantBody: []string{`"status":"queued"`}},
+		{name: "request a spec for a run still running", method: "POST", path: "/api/runs/2/spec",
+			wantStatus: 409, wantBody: []string{"only be written for a succeeded run"}},
 	}
 
 	for _, tt := range tests {

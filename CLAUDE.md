@@ -140,6 +140,14 @@ Agreed after reviewing the brief. They fill gaps in it.
   - Temperature stays at the model default (Google advises against lowering it for Gemini 3+). SDK retries: 3 attempts on 408/429/5xx.
   - Config values are trimmed (a stray space in `.env` once broke the key). `EMBED_DIM` must equal 768 (the column size). No Redis session history: each question stands alone.
   - `GEMINI_LIVE=1 go test -run TestLive ./internal/gemini` calls the real API; it is skipped otherwise.
+- **Spec worker (step 2)**:
+  - Flow: discovery succeeds → `runner` after-success hook → `jobs.Queue.RequestSpec` writes a `spec_jobs` row (`queued`) and `XADD processlens:spec-jobs {type: write_spec, run_id, attempt}`. `POST /api/runs/{id}/spec` re-queues manually. `RequestEmbedding(spec_id)` queues `embed_spec` (for new spec versions).
+  - Migration 000004: `spec_jobs(run_id PK, status queued|running|succeeded|failed, error, spec_id, attempts)`. The UI reads it for pipeline stage 3.
+  - `worker/` (Python 3.12, asyncio): `spec.py` is pure logic behind `SpecStore`/`SpecModel` protocols (the test uses fakes); `store.py` (asyncpg), `gemini.py` (google-genai), `consumer.py` (Redis consumer group `spec-writers`).
+  - Consumer rules: ack only after success, or after re-queueing with `attempt+1` (max 3, backoff) or dead-lettering to `processlens:spec-jobs:dead`; unacked messages idle > 60s are reclaimed (`XAUTOCLAIM`). Redis errors don't kill the loop.
+  - The spec is saved as v1 `draft` (`created_by = spec-worker`) with chunks, a `spec.written` audit row and job status, in one transaction. A redelivered job finds the spec and does nothing (idempotent).
+  - Gemini gotchas: embed **one text per request** (gemini-embedding-2 merges a list into one embedding); the Redis client's `socket_timeout` (30s) must exceed the 5s blocking read.
+  - `make test-worker` (creates `worker/.venv`); `make test` runs Go and Python tests. Local run: env vars + `cd worker && .venv/bin/python -m processlens_worker`.
 - **Extra endpoints** beyond the brief: list logs, approve a spec version (draft → approved), list spec versions, list proposals, get the spec for a run.
 - **Proposals** replace one named spec section; approving applies it deterministically as a new version. No LLM involved.
 - **Re-embedding**: every new spec version is chunked and embedded (worker "embed version" job).
@@ -171,7 +179,7 @@ Goal: a complete, shareable version with a UI and a strong README.
 | Step | Deliverable | Status |
 |---|---|---|
 | 1 | Real model: Gemini behind `agent.LLM` (+ embedder), real agent wired into the API. No Redis session history; each question stands alone | done |
-| 2 | Python spec worker (minimal): Redis stream consumer → reads discovery results → writes the spec with Gemini → chunks + embeds → saves spec v1 → audit log. One pytest test with a fake LLM | – |
+| 2 | Python spec worker (minimal): Redis stream consumer → reads discovery results → writes the spec with Gemini → chunks + embeds → saves spec v1 → audit log. One pytest test with a fake LLM | done |
 | 3 | React 19 + TypeScript + Vite UI, plain CSS: live Pipeline bar (SSE), "Run demo" button, Process map (React Flow), Findings, Spec (+ approve/reject proposals), Ask (example chips + "How the agent got this answer"). Loading, empty and error states everywhere | – |
 | 4 | One command: `docker compose up` starts postgres, redis, api, worker, web; `make demo` starts and seeds, prints the URL. Works from a fresh clone with only `GEMINI_API_KEY` in `.env` | – |
 | 5 | README: screenshot, problem, Mermaid architecture + sequence diagrams, page screenshots (`docs/screenshots/`), 3-command quick start, R1–R6 results across 3 seeds, agent safety rules with their tests, stack, structure, tests | – |

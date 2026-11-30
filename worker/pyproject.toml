@@ -1,0 +1,9 @@
+[project]
+name = "processlens-worker"
+version = "0.1.0"
+description = "Writes ProcessLens process specs from discovery results"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

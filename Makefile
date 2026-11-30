@@ -4,7 +4,7 @@
 export
 
 .DEFAULT_GOAL := help
-.PHONY: help up down logs migrate test-db run generate seed build test vet lint fmt tidy
+.PHONY: help up down logs migrate test-db run generate seed build test test-go test-worker vet lint fmt tidy
 
 # Generator settings; override like `make generate CASES=500 SEED=7`.
 CASES ?= 3000
@@ -45,8 +45,13 @@ seed: ## Generate a log, ingest it and run discovery via the API (start `make ru
 build: ## Build all binaries into ./bin
 	go build -o bin/ ./cmd/...
 
-test: ## Run Go tests with the race detector
+test: test-go test-worker ## Run all tests (Go and Python)
+
+test-go: ## Run Go tests with the race detector
 	go test -race -count=1 ./...
+
+test-worker: ## Run the Python worker's tests (creates worker/.venv on first use)
+	cd worker && (test -d .venv || python3 -m venv .venv) && .venv/bin/pip install -q -r requirements-dev.txt && .venv/bin/python -m pytest -q
 
 vet: ## Run go vet
 	go vet ./...

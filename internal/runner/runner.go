@@ -31,13 +31,19 @@ type Publisher interface {
 // run's own context has been cancelled.
 const failTimeout = 5 * time.Second
 
+// AfterSuccess is called after a run's results are saved, for follow-up
+// work such as queueing the spec. Its error is logged; the run stays
+// succeeded.
+type AfterSuccess func(ctx context.Context, runID int64) error
+
 // Runner executes discovery runs in background goroutines, at most
 // maxConcurrent at a time.
 type Runner struct {
-	store    Store
-	progress Publisher
-	cfg      discovery.Config
-	logger   *slog.Logger
+	store        Store
+	progress     Publisher
+	cfg          discovery.Config
+	logger       *slog.Logger
+	afterSuccess AfterSuccess // may be nil
 
 	// lifetime is cancelled by Shutdown. Go usually advises against storing
 	// a context in a struct, but this one is the runner's own lifetime, not
@@ -49,17 +55,18 @@ type Runner struct {
 	wg    sync.WaitGroup
 }
 
-// New returns a Runner that analyzes logs with cfg.
-func New(st Store, progress Publisher, cfg discovery.Config, logger *slog.Logger, maxConcurrent int) *Runner {
+// New returns a Runner that analyzes logs with cfg. afterSuccess may be nil.
+func New(st Store, progress Publisher, cfg discovery.Config, logger *slog.Logger, maxConcurrent int, afterSuccess AfterSuccess) *Runner {
 	lifetime, stop := context.WithCancel(context.Background())
 	return &Runner{
-		store:    st,
-		progress: progress,
-		cfg:      cfg,
-		logger:   logger,
-		lifetime: lifetime,
-		stop:     stop,
-		slots:    make(chan struct{}, max(maxConcurrent, 1)),
+		store:        st,
+		progress:     progress,
+		cfg:          cfg,
+		logger:       logger,
+		afterSuccess: afterSuccess,
+		lifetime:     lifetime,
+		stop:         stop,
+		slots:        make(chan struct{}, max(maxConcurrent, 1)),
 	}
 }
 
@@ -115,6 +122,12 @@ func (r *Runner) execute(runID, logID int64) {
 	}
 	r.publish(runID, store.RunSucceeded, "done", 100)
 	r.logger.Info("discovery run succeeded", "run_id", runID, "log_id", logID)
+
+	if r.afterSuccess != nil {
+		if err := r.afterSuccess(r.lifetime, runID); err != nil {
+			r.logger.Error("follow-up after discovery failed", "run_id", runID, "err", err)
+		}
+	}
 }
 
 func (r *Runner) analyze(ctx context.Context, runID, logID int64) error {

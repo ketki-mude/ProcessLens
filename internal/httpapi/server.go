@@ -55,6 +55,13 @@ type Asker interface {
 	Ask(ctx context.Context, q agent.Question) (agent.Answer, error)
 }
 
+// SpecRequester queues spec work for the Python worker. *jobs.Queue
+// satisfies it.
+type SpecRequester interface {
+	RequestSpec(ctx context.Context, runID int64) error
+	RequestEmbedding(ctx context.Context, specID int64) error
+}
+
 // Deps are the Server's dependencies. A struct keeps NewServer readable as
 // the list grows, and makes each dependency's role obvious at the call site.
 type Deps struct {
@@ -68,6 +75,9 @@ type Deps struct {
 	// field unset rather than storing a nil *agent.Agent in it: an
 	// interface holding a typed nil pointer is not equal to nil.)
 	Agent Asker
+	// Specs may be left nil when Redis isn't configured; spec requests
+	// then reply 503.
+	Specs SpecRequester
 }
 
 // Server holds the dependencies HTTP handlers need, instead of globals.
@@ -79,6 +89,7 @@ type Server struct {
 	discoverer Discoverer
 	progress   ProgressFeed
 	agent      Asker
+	specs      SpecRequester
 
 	streamsClosed chan struct{} // closed by CloseStreams
 	closeOnce     sync.Once
@@ -94,6 +105,7 @@ func NewServer(d Deps) *Server {
 		discoverer:    d.Discoverer,
 		progress:      d.Progress,
 		agent:         d.Agent,
+		specs:         d.Specs,
 		streamsClosed: make(chan struct{}),
 	}
 }
@@ -121,6 +133,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/runs/{id}", s.handle(s.getRun))
 	mux.HandleFunc("GET /api/runs/{id}/stream", s.handle(s.streamRun))
+	mux.HandleFunc("POST /api/runs/{id}/spec", s.handle(s.requestSpec))
 	mux.HandleFunc("GET /api/runs/{id}/edges", s.handle(func(w http.ResponseWriter, r *http.Request) error {
 		return serveResults(s, w, r, "edges", s.runs.RunEdges)
 	}))

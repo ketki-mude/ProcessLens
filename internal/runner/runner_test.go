@@ -68,7 +68,7 @@ func twoEventLog() []eventlog.Event {
 }
 
 func newTestRunner(st Store, b *Broker) *Runner {
-	return New(st, b, discovery.Config{}, slog.New(slog.DiscardHandler), 2)
+	return New(st, b, discovery.Config{}, slog.New(slog.DiscardHandler), 2, nil)
 }
 
 // collect reads updates until the broker closes the channel, or fails the
@@ -115,6 +115,50 @@ func TestRunnerSuccess(t *testing.T) {
 	}
 	if len(st.failures) != 0 {
 		t.Errorf("failures = %v, want none", st.failures)
+	}
+}
+
+func TestRunnerCallsAfterSuccess(t *testing.T) {
+	var mu sync.Mutex
+	var called []int64
+	hook := func(_ context.Context, runID int64) error {
+		mu.Lock()
+		defer mu.Unlock()
+		called = append(called, runID)
+		return errors.New("queue unavailable") // logged; the run stays succeeded
+	}
+
+	for _, tt := range []struct {
+		name      string
+		eventsErr error
+		want      []int64
+	}{
+		{"after a successful run", nil, []int64{5}},
+		{"not after a failed run", errors.New("boom"), nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			called = nil
+			st := newFakeStore(twoEventLog())
+			st.eventsErr = tt.eventsErr
+			b := NewBroker()
+			updates, unsubscribe := b.Subscribe(5)
+			defer unsubscribe()
+
+			r := New(st, b, discovery.Config{}, slog.New(slog.DiscardHandler), 2, hook)
+			r.Start(5, 1)
+			collect(t, updates)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := r.Shutdown(ctx); err != nil { // waits for the hook to finish
+				t.Fatalf("Shutdown() error: %v", err)
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+			if len(called) != len(tt.want) || (len(called) == 1 && called[0] != tt.want[0]) {
+				t.Errorf("hook called with %v, want %v", called, tt.want)
+			}
+		})
 	}
 }
 

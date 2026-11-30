@@ -31,7 +31,7 @@ import (
 func TestDiscoveryEndToEnd(t *testing.T) {
 	st := store.New(dbtest.New(t))
 	broker := runner.NewBroker()
-	discoveryRunner := runner.New(st, broker, discovery.InvoiceApprovalConfig(), slog.New(slog.DiscardHandler), 2)
+	discoveryRunner := runner.New(st, broker, discovery.InvoiceApprovalConfig(), slog.New(slog.DiscardHandler), 2, nil)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

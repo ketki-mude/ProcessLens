@@ -14,12 +14,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/ketki-mude/processlens/internal/agent"
 	"github.com/ketki-mude/processlens/internal/discovery"
 	"github.com/ketki-mude/processlens/internal/gemini"
 	"github.com/ketki-mude/processlens/internal/httpapi"
 	"github.com/ketki-mude/processlens/internal/ingest"
+	"github.com/ketki-mude/processlens/internal/jobs"
 	"github.com/ketki-mude/processlens/internal/runner"
 	"github.com/ketki-mude/processlens/internal/store"
 )
@@ -74,8 +76,29 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer) erro
 		logger.Warn("marked interrupted discovery runs as failed", "runs", stale)
 	}
 
+	// Redis carries spec jobs to the Python worker. Without it, discovery
+	// still works but no spec is written.
+	var queue *jobs.Queue
+	var afterDiscovery runner.AfterSuccess
+	if cfg.redisURL != "" {
+		rdb, err := connectRedis(ctx, cfg.redisURL)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if err := rdb.Close(); err != nil {
+				logger.Error("closing Redis client", "err", err)
+			}
+		}()
+		queue = jobs.NewQueue(rdb, st, jobs.SpecStream)
+		afterDiscovery = queue.RequestSpec
+		logger.Info("connected to Redis; specs are queued after discovery")
+	} else {
+		logger.Warn("REDIS_URL is not set: specs will not be written")
+	}
+
 	progress := runner.NewBroker()
-	discoveryRunner := runner.New(st, progress, discovery.InvoiceApprovalConfig(), logger, maxConcurrentRuns)
+	discoveryRunner := runner.New(st, progress, discovery.InvoiceApprovalConfig(), logger, maxConcurrentRuns, afterDiscovery)
 
 	deps := httpapi.Deps{
 		Logger:     logger,
@@ -84,6 +107,9 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer) erro
 		Runs:       st,
 		Discoverer: discoveryRunner,
 		Progress:   progress,
+	}
+	if queue != nil {
+		deps.Specs = queue // only when set: see the typed-nil note on Deps.Agent
 	}
 	if cfg.agentEnabled() {
 		a, err := newAgent(ctx, cfg, st, logger)
@@ -144,6 +170,23 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer) erro
 	}
 	logger.Info("server stopped")
 	return nil
+}
+
+// connectRedis opens a Redis client and checks, with a timeout, that the
+// server answers.
+func connectRedis(ctx context.Context, url string) (*redis.Client, error) {
+	opts, err := redis.ParseURL(url)
+	if err != nil {
+		return nil, fmt.Errorf("parsing REDIS_URL: %w", err)
+	}
+	rdb := redis.NewClient(opts)
+
+	pingCtx, cancel := context.WithTimeout(ctx, dbConnectTimeout)
+	defer cancel()
+	if err := rdb.Ping(pingCtx).Err(); err != nil {
+		return nil, errors.Join(fmt.Errorf("connecting to Redis: %w", err), rdb.Close())
+	}
+	return rdb, nil
 }
 
 // newAgent builds the question-answering agent on Gemini. Spec search is
