@@ -1,14 +1,22 @@
 name: processlens
 
-# Values come from .env (copy .env.example). Host ports are bound to
-# 127.0.0.1 so the databases are reachable from this machine only.
+# `docker compose up` starts everything. Every setting has a default, so
+# only GEMINI_API_KEY has to be in .env. Host ports bind to 127.0.0.1:
+# the app is reachable from this machine only.
+x-db-url: &db-url postgres://${POSTGRES_USER:-processlens}:${POSTGRES_PASSWORD:-local-dev-only}@postgres:5432/${POSTGRES_DB:-processlens}?sslmode=disable
+x-gemini: &gemini
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
+  GEMINI_EMBED_MODEL: ${GEMINI_EMBED_MODEL:-gemini-embedding-2}
+  EMBED_DIM: "768"
+
 services:
   postgres:
     image: pgvector/pgvector:pg16
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
-      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+      POSTGRES_USER: ${POSTGRES_USER:-processlens}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-dev-only}
+      POSTGRES_DB: ${POSTGRES_DB:-processlens}
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
     volumes:
@@ -33,21 +41,62 @@ services:
       timeout: 3s
       retries: 30
 
-  # One-off migration runner, not started by `docker compose up`.
-  # `make migrate` runs "up"; `docker compose run --rm migrate down 1` rolls back one.
+  # Applies migrations once, then exits. `docker compose run --rm migrate down 1` rolls back one.
   migrate:
     image: migrate/migrate:v4.20.1
-    profiles: ["tools"]
     volumes:
       - ./migrations:/migrations:ro
-    entrypoint:
-      - migrate
-      - -path=/migrations
-      - -database=postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
+    entrypoint: ["migrate", "-path=/migrations", "-database=postgres://${POSTGRES_USER:-processlens}:${POSTGRES_PASSWORD:-local-dev-only}@postgres:5432/${POSTGRES_DB:-processlens}?sslmode=disable"]
     command: ["up"]
     depends_on:
       postgres:
         condition: service_healthy
+
+  api:
+    build: .
+    environment:
+      <<: *gemini
+      DATABASE_URL: *db-url
+      REDIS_URL: redis://redis:6379/0
+      API_ADDR: ":8080"
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      GEMINI_THINKING_LEVEL: ${GEMINI_THINKING_LEVEL:-low}
+    ports:
+      - "127.0.0.1:${API_PORT:-8080}:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  worker:
+    build: ./worker
+    environment:
+      <<: *gemini
+      DATABASE_URL: *db-url
+      REDIS_URL: redis://redis:6379/0
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    build: ./web
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
 
 volumes:
   pgdata:

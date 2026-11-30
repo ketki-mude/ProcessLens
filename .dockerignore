@@ -1,0 +1,10 @@
+# Never send secrets or local build output to the Docker daemon.
+.env
+.git
+bin
+data
+web/node_modules
+web/dist
+worker/.venv
+**/__pycache__
+**/.pytest_cache

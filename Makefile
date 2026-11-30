@@ -4,21 +4,33 @@
 export
 
 .DEFAULT_GOAL := help
-.PHONY: help up down logs migrate test-db run generate seed build test test-go test-worker vet lint fmt tidy
+.PHONY: help demo up down logs migrate test-db run generate seed build test test-go test-worker vet lint fmt tidy
 
 # Generator settings; override like `make generate CASES=500 SEED=7`.
 CASES ?= 3000
 SEED ?= 42
+# Ports of the Docker stack (match docker-compose.yml defaults).
+API_PORT ?= 8080
+WEB_PORT ?= 3000
 # Where `make seed` finds the running API.
-API_URL ?= http://localhost:8080
+API_URL ?= http://localhost:$(API_PORT)
 
 help: ## List targets
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-8s %s\n", $$1, $$2}'
+	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-12s %s\n", $$1, $$2}'
 
-up: ## Start postgres and redis, wait until healthy
-	docker compose up -d --wait
+demo: ## Build and start everything, load the demo data, print the URL
+	docker compose up -d --build
+	@echo "Waiting for the API..."
+	@curl -sf -o /dev/null --retry 60 --retry-connrefused --retry-delay 2 $(API_URL)/healthz
+	@curl -sf -X POST $(API_URL)/api/demo > /dev/null
+	@echo ""
+	@echo "ProcessLens is running: http://localhost:$(WEB_PORT)"
+	@echo "The demo log is loading; watch the pipeline bar (the spec takes about a minute)."
 
-down: ## Stop containers (data volumes are kept)
+up: ## Start only postgres and redis (to run the API and tests locally)
+	docker compose up -d --wait postgres redis
+
+down: ## Stop all containers (data volumes are kept)
 	docker compose down
 
 logs: ## Follow container logs

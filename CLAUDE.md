@@ -18,8 +18,10 @@ Approved Go libraries: `pgx/v5`, `golang-migrate`, `go-redis/v9`, `google.golang
 ## Commands
 
 ```sh
-cp .env.example .env   # once; never commit .env
-make up                # start postgres (localhost:5433) + redis (localhost:6380), wait until healthy
+make demo              # whole stack in Docker (postgres, redis, migrate, api, worker, web) + demo data → http://localhost:3000
+                       # works from a fresh clone with only GEMINI_API_KEY in .env (every setting has a compose default)
+cp .env.example .env   # for local development; never commit .env
+make up                # start only postgres (localhost:5433) + redis (localhost:6380), for running the API/tests locally
 make down              # stop containers, keep data
 make run               # run the API on :8080 (reads .env)
 make test              # go test -race ./...
@@ -154,6 +156,7 @@ Agreed after reviewing the brief. They fill gaps in it.
   - Agent latency: `GEMINI_THINKING_LEVEL=low` (default) keeps questions at ~5–17s, inside the 30s limit; "none" sends no setting.
   - Dev: `make run` + worker + `cd web && npx vite` (proxy `/api` → :8080). Vite listens on `localhost` (IPv6 on macOS): use `http://localhost:3000`, not 127.0.0.1.
   - Process map layout (`ProcessMap.tsx`): columns from each activity's case-weighted average position in variants; loops back are routed above (top handles), edges that would cross a node are routed below (bottom handles). Arrowhead size is divided by stroke width (SVG markers scale with it).
+  - Docker (step 4): `Dockerfile` (Go API, Alpine, non-root, wget health check), `worker/Dockerfile` (python:3.12-slim), `web/Dockerfile` (Vite build → nginx; `web/nginx.conf` proxies `/api` to `api:8080` with buffering off for SSE). `migrate` runs once before api/worker (`service_completed_successfully`). In containers `DATABASE_URL`/`REDIS_URL` point at the service names; host ports: web 3000, api 8080, postgres 5433, redis 6380 (all `127.0.0.1`). `.dockerignore` keeps `.env` out of images. The Docker api uses port 8080, so stop it (`make down`) before `make run`.
   - Screenshots: `node scripts/screenshots.mjs [base-url] [out-dir]` drives local Chrome over the DevTools protocol (SSE pages never "finish loading" for `--screenshot`). URL params for states: `#/map?step=Manager%20review`, `#/ask?q=…&auto=1&expand=1`.
 - **Extra endpoints** beyond the brief: list logs, approve a spec version (draft → approved), list spec versions, list proposals, get the spec for a run.
 - **Proposals** replace one named spec section; approving applies it deterministically as a new version. No LLM involved.
@@ -188,7 +191,7 @@ Goal: a complete, shareable version with a UI and a strong README.
 | 1 | Real model: Gemini behind `agent.LLM` (+ embedder), real agent wired into the API. No Redis session history; each question stands alone | done |
 | 2 | Python spec worker (minimal): Redis stream consumer → reads discovery results → writes the spec with Gemini → chunks + embeds → saves spec v1 → audit log. One pytest test with a fake LLM | done |
 | 3 | React 19 + TypeScript + Vite UI, plain CSS: live Pipeline bar (SSE), "Run demo" button, Process map (React Flow), Findings, Spec (+ approve/reject proposals), Ask (example chips + "How the agent got this answer"). Loading, empty and error states everywhere | done |
-| 4 | One command: `docker compose up` starts postgres, redis, api, worker, web; `make demo` starts and seeds, prints the URL. Works from a fresh clone with only `GEMINI_API_KEY` in `.env` | – |
+| 4 | One command: `docker compose up` starts postgres, redis, api, worker, web; `make demo` starts and seeds, prints the URL. Works from a fresh clone with only `GEMINI_API_KEY` in `.env` | done |
 | 5 | README: screenshot, problem, Mermaid architecture + sequence diagrams, page screenshots (`docs/screenshots/`), 3-command quick start, R1–R6 results across 3 seeds, agent safety rules with their tests, stack, structure, tests | – |
 | 6 | Final checks: Go tests, pytest, lint, frontend build pass; CI runs all; no secrets in repo or history | – |
 
