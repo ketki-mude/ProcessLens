@@ -52,11 +52,12 @@ internal/generator/ synthetic invoice log + ground truth (pure Go, no I/O)
 internal/httpapi/   routes, handlers, JSON helpers (respond.go), SSE later
 internal/ingest/    event validation + Store interface; *store.Store satisfies it
 internal/store/     PostgreSQL access (pgx/v5, COPY for bulk inserts)
-internal/dbtest/    test helper: a fresh migrated schema per test (TEST_DATABASE_URL)
+internal/dbtest/    test helper: a fresh migrated schema per test (TEST_DATABASE_URL); SeedInvoiceLog
 internal/runner/    background discovery runs (semaphore-limited) + in-process progress Broker
 internal/discovery/ discovery engine, pure Go: Discover(events, Config) → Result
 internal/jobs/      Redis stream producer              (Phase 5)
-internal/agent/     agent loop, tools, LLM interface   (Phase 4)
+internal/agent/     agent loop (rules enforced in Go), LLM interface, the six process tools
+internal/agent/agenttest/ ScriptedLLM fake for tests (like httptest)
 migrations/         SQL migrations (golang-migrate); each phase adds its own tables
 worker/             Python spec worker                 (Phase 5)
 web/                React app                          (Phase 6)
@@ -125,6 +126,13 @@ Agreed after reviewing the brief. They fill gaps in it.
   - SSE: subscribe *before* reading the current state (no missed final event); first event = current state; stream ends on succeeded/failed; 15s keep-alive comments; the per-stream write deadline is lifted; `CloseStreams` (via `RegisterOnShutdown`) ends streams on shutdown. If the final update was dropped, the handler re-reads it from the DB.
   - The progress broker is in-process: with several API instances, a stream must hit the instance running the job (Redis pub/sub would lift this; not needed now).
   - The discovery config is fixed to `InvoiceApprovalConfig()` (the only process so far).
+- **Agent core (Phase 4a)**:
+  - Migration 000003: `audit_log` (append-only: triggers reject UPDATE, DELETE and TRUNCATE), `specs` (versioned, `UNIQUE (run_id, version)`), `spec_chunks` (`vector(768)`, HNSW cosine index; 768 must equal `EMBED_DIM`), `spec_change_proposals` (with `section`, `reason`). pgvector is created in schema `public`; test schemas use `search_path=<schema>,public`.
+  - `agent.LLM` is provider-neutral (messages, tool calls, tool results). The Gemini adapter comes in 4b. Tests use `agenttest.ScriptedLLM`.
+  - Rules enforced in Go: unknown tools rejected; arguments decoded strictly (unknown fields and wrong types → `ArgError`, sent back to the model); at most 6 tool calls (extra calls get a `limit_reached` result, then the model must answer with no tools offered); 30s timeout → `ErrTimeout` (HTTP 504); model failures → `ErrModel` (502); every tool call and the final answer are written to `audit_log` *before* the model sees the result (an audit failure stops the agent); an answer with no tool call gets one reminder, then a fixed "couldn't find" answer.
+  - The server binds `log_id` (from the request) and the spec (the log's current spec) for tools. Tool arguments can't name them: `{"log_id": …}` is rejected as an unknown field.
+  - Tools: `get_process_summary`, `get_step_stats(activity)` (case-insensitive; unknown → `found:false` + `known_activities`; includes incoming edges and definitions), `get_findings`, `find_cases(amount_over, amount_up_to, has_activity, skipped_activity, limit≤20)`, `search_spec(query)` (latest *approved* spec; needs an `Embedder`), `propose_spec_change(section, change_md, reason)` (section must be an existing `## ` heading; only inserts a pending proposal).
+  - `POST /api/ask` `{log_id, question, session_id}` → `{answer, tool_calls:[{name, args, status, result_summary}], sources}`. `X-Actor` header (default "anonymous") labels audit entries; it is not authentication. The handler extends its write deadline to 45s. Without an agent configured it returns 503.
 - **Extra endpoints** beyond the brief: list logs, approve a spec version (draft → approved), list spec versions, list proposals, get the spec for a run.
 - **Proposals** replace one named spec section; approving applies it deterministically as a new version. No LLM involved.
 - **Re-embedding**: every new spec version is chunked and embedded (worker "embed version" job).
@@ -147,7 +155,7 @@ Agreed after reviewing the brief. They fill gaps in it.
 | 2 | Migrations + ingest API (JSON, CSV) | done |
 | 3a | Discovery engine (pure Go) + ground-truth tests | done |
 | 3b | Results tables, async runs, SSE progress, `make seed` | done |
-| 4a | Agent core: tools, loop rules, audit log, `POST /api/ask`, fake-LLM tests | – |
+| 4a | Agent core: tools, loop rules, audit log, `POST /api/ask`, fake-LLM tests | done |
 | 4b | Gemini adapter + embeddings, Redis session history, one real question | – |
 | 5 | Python worker + Redis stream + embeddings | – |
 | 6 | React UI | – |

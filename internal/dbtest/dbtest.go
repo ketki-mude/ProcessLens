@@ -39,9 +39,13 @@ func New(t *testing.T) *pgxpool.Pool {
 		t.Skip("TEST_DATABASE_URL is not set; skipping integration test (run `make test`)")
 	}
 
+	if err := ensureExtensions(t.Context(), baseURL); err != nil {
+		t.Fatalf("preparing test database (is `make up` running and `make test-db` done?): %v", err)
+	}
+
 	schema := fmt.Sprintf("test_%016x", rand.Uint64())
 	if err := createSchema(t.Context(), baseURL, schema); err != nil {
-		t.Fatalf("creating test schema (is `make up` running and `make test-db` done?): %v", err)
+		t.Fatalf("creating test schema: %v", err)
 	}
 	// t.Context() is already cancelled when cleanups run, so dropping the
 	// schema gets its own short-lived context.
@@ -71,6 +75,21 @@ func New(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
+// extensionLockID is an arbitrary key for a PostgreSQL advisory lock.
+const extensionLockID = 7_201_004
+
+// ensureExtensions installs pgvector into the shared public schema once.
+// Extensions belong to the whole database, so a test schema can't own one;
+// the transaction-scoped advisory lock stops parallel test packages from
+// racing to create it.
+func ensureExtensions(ctx context.Context, databaseURL string) error {
+	return execOnce(ctx, databaseURL, fmt.Sprintf(`
+		BEGIN;
+		SELECT pg_advisory_xact_lock(%d);
+		CREATE EXTENSION IF NOT EXISTS vector SCHEMA public;
+		COMMIT;`, extensionLockID))
+}
+
 func createSchema(ctx context.Context, databaseURL, schema string) error {
 	return execOnce(ctx, databaseURL, "CREATE SCHEMA "+pgx.Identifier{schema}.Sanitize())
 }
@@ -94,16 +113,17 @@ func execOnce(ctx context.Context, databaseURL, sql string) (err error) {
 	return nil
 }
 
-// withSearchPath adds search_path=<schema> to a postgres:// URL. pgx sends
-// unknown URL parameters to the server as session settings, so every
-// connection from the pool works inside the schema.
+// withSearchPath adds search_path=<schema>,public to a postgres:// URL. pgx
+// sends unknown URL parameters to the server as session settings, so every
+// connection from the pool works inside the schema and still sees shared
+// extension types such as pgvector's "vector" in public.
 func withSearchPath(databaseURL, schema string) (string, error) {
 	u, err := url.Parse(databaseURL)
 	if err != nil {
 		return "", fmt.Errorf("parsing URL: %w", err)
 	}
 	q := u.Query()
-	q.Set("search_path", schema)
+	q.Set("search_path", schema+",public")
 	u.RawQuery = q.Encode()
 	return u.String(), nil
 }

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sync"
 
+	"github.com/ketki-mude/processlens/internal/agent"
 	"github.com/ketki-mude/processlens/internal/discovery"
 	"github.com/ketki-mude/processlens/internal/eventlog"
 	"github.com/ketki-mude/processlens/internal/runner"
@@ -49,6 +50,11 @@ type ProgressFeed interface {
 	Subscribe(runID int64) (updates <-chan runner.Progress, unsubscribe func())
 }
 
+// Asker answers questions about a log. *agent.Agent satisfies it.
+type Asker interface {
+	Ask(ctx context.Context, q agent.Question) (agent.Answer, error)
+}
+
 // Deps are the Server's dependencies. A struct keeps NewServer readable as
 // the list grows, and makes each dependency's role obvious at the call site.
 type Deps struct {
@@ -58,6 +64,10 @@ type Deps struct {
 	Runs       RunStore
 	Discoverer Discoverer
 	Progress   ProgressFeed
+	// Agent may be left nil; POST /api/ask then replies 503. (Leave the
+	// field unset rather than storing a nil *agent.Agent in it: an
+	// interface holding a typed nil pointer is not equal to nil.)
+	Agent Asker
 }
 
 // Server holds the dependencies HTTP handlers need, instead of globals.
@@ -68,6 +78,7 @@ type Server struct {
 	runs       RunStore
 	discoverer Discoverer
 	progress   ProgressFeed
+	agent      Asker
 
 	streamsClosed chan struct{} // closed by CloseStreams
 	closeOnce     sync.Once
@@ -82,6 +93,7 @@ func NewServer(d Deps) *Server {
 		runs:          d.Runs,
 		discoverer:    d.Discoverer,
 		progress:      d.Progress,
+		agent:         d.Agent,
 		streamsClosed: make(chan struct{}),
 	}
 }
@@ -124,6 +136,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/runs/{id}/patterns", s.handle(func(w http.ResponseWriter, r *http.Request) error {
 		return serveResults(s, w, r, "patterns", s.runs.RunPatterns)
 	}))
+
+	mux.HandleFunc("POST /api/ask", s.handle(s.ask))
 	return mux
 }
 
