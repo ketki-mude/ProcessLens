@@ -15,7 +15,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/ketki-mude/processlens/internal/agent"
 	"github.com/ketki-mude/processlens/internal/discovery"
+	"github.com/ketki-mude/processlens/internal/gemini"
 	"github.com/ketki-mude/processlens/internal/httpapi"
 	"github.com/ketki-mude/processlens/internal/ingest"
 	"github.com/ketki-mude/processlens/internal/runner"
@@ -75,14 +77,25 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer) erro
 	progress := runner.NewBroker()
 	discoveryRunner := runner.New(st, progress, discovery.InvoiceApprovalConfig(), logger, maxConcurrentRuns)
 
-	api := httpapi.NewServer(httpapi.Deps{
+	deps := httpapi.Deps{
 		Logger:     logger,
 		Logs:       st,
 		Ingester:   ingest.NewService(st),
 		Runs:       st,
 		Discoverer: discoveryRunner,
 		Progress:   progress,
-	})
+	}
+	if cfg.agentEnabled() {
+		a, err := newAgent(ctx, cfg, st, logger)
+		if err != nil {
+			return err
+		}
+		deps.Agent = a
+		logger.Info("agent enabled", "model", cfg.geminiModel, "embed_model", cfg.geminiEmbedModel)
+	} else {
+		logger.Warn("agent disabled: set GEMINI_API_KEY and GEMINI_MODEL to enable POST /api/ask")
+	}
+	api := httpapi.NewServer(deps)
 
 	srv := &http.Server{
 		Addr:              cfg.addr,
@@ -131,6 +144,33 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer) erro
 	}
 	logger.Info("server stopped")
 	return nil
+}
+
+// newAgent builds the question-answering agent on Gemini. Spec search is
+// available only when an embedding model is configured.
+func newAgent(ctx context.Context, cfg config, st *store.Store, logger *slog.Logger) (*agent.Agent, error) {
+	llm, err := gemini.New(ctx, gemini.Config{
+		APIKey:     cfg.geminiAPIKey,
+		Model:      cfg.geminiModel,
+		EmbedModel: cfg.geminiEmbedModel,
+		EmbedDim:   cfg.embedDim,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("setting up Gemini: %w", err)
+	}
+
+	// Keep embedder a nil interface (not a nil *gemini.Client) when there
+	// is no embedding model, so search_spec can tell it is unavailable.
+	var embedder agent.Embedder
+	if cfg.geminiEmbedModel != "" {
+		embedder = llm
+	}
+
+	a, err := agent.New(llm, agent.ProcessTools(st, embedder), st, logger, agent.DefaultConfig())
+	if err != nil {
+		return nil, fmt.Errorf("creating agent: %w", err)
+	}
+	return a, nil
 }
 
 // wrapErr adds context to err, keeping nil as nil.

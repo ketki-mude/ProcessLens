@@ -50,6 +50,9 @@ type ToolCall struct {
 	ID   string // optional; some models use it to match results to calls
 	Name string
 	Args json.RawMessage // a JSON object, exactly as the model produced it
+	// Signature is opaque provider data that must be sent back unchanged
+	// with the call on the next request (Gemini's "thought signature").
+	Signature []byte
 }
 
 // ToolResult is what a tool returned, as a JSON object.

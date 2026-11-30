@@ -133,6 +133,13 @@ Agreed after reviewing the brief. They fill gaps in it.
   - The server binds `log_id` (from the request) and the spec (the log's current spec) for tools. Tool arguments can't name them: `{"log_id": …}` is rejected as an unknown field.
   - Tools: `get_process_summary`, `get_step_stats(activity)` (case-insensitive; unknown → `found:false` + `known_activities`; includes incoming edges and definitions), `get_findings`, `find_cases(amount_over, amount_up_to, has_activity, skipped_activity, limit≤20)`, `search_spec(query)` (latest *approved* spec; needs an `Embedder`), `propose_spec_change(section, change_md, reason)` (section must be an existing `## ` heading; only inserts a pending proposal).
   - `POST /api/ask` `{log_id, question, session_id}` → `{answer, tool_calls:[{name, args, status, result_summary}], sources}`. `X-Actor` header (default "anonymous") labels audit entries; it is not authentication. The handler extends its write deadline to 45s. Without an agent configured it returns 503.
+- **Gemini (step 1)**: `internal/gemini` implements `agent.LLM` and `agent.Embedder` with `google.golang.org/genai` (v1.79.1).
+  - Models (verified 2026-11-29 against the docs and the key's model list): `GEMINI_MODEL=gemini-3.8-flash` (stable; cheaper alternative `gemini-3.5-flash-lite`), `GEMINI_EMBED_MODEL=gemini-embedding-2` (768 dims, already normalized).
+  - gemini-embedding-2 takes no task type: queries are prefixed `task: search result | query: ` (Go, `gemini.QueryPrefix`), spec passages `title: <section> | text: ` (Python worker). Both sides must keep these in sync.
+  - Thought signatures: Gemini returns `thoughtSignature` on function-call parts; it is kept in `agent.ToolCall.Signature` and sent back unchanged (required for multi-step tool use).
+  - Temperature stays at the model default (Google advises against lowering it for Gemini 3+). SDK retries: 3 attempts on 408/429/5xx.
+  - Config values are trimmed (a stray space in `.env` once broke the key). `EMBED_DIM` must equal 768 (the column size). No Redis session history: each question stands alone.
+  - `GEMINI_LIVE=1 go test -run TestLive ./internal/gemini` calls the real API; it is skipped otherwise.
 - **Extra endpoints** beyond the brief: list logs, approve a spec version (draft → approved), list spec versions, list proposals, get the spec for a run.
 - **Proposals** replace one named spec section; approving applies it deterministically as a new version. No LLM involved.
 - **Re-embedding**: every new spec version is chunked and embedded (worker "embed version" job).
@@ -163,7 +170,7 @@ Goal: a complete, shareable version with a UI and a strong README.
 
 | Step | Deliverable | Status |
 |---|---|---|
-| 1 | Real model: Gemini behind `agent.LLM` (+ embedder), real agent wired into the API. No Redis session history; each question stands alone | – |
+| 1 | Real model: Gemini behind `agent.LLM` (+ embedder), real agent wired into the API. No Redis session history; each question stands alone | done |
 | 2 | Python spec worker (minimal): Redis stream consumer → reads discovery results → writes the spec with Gemini → chunks + embeds → saves spec v1 → audit log. One pytest test with a fake LLM | – |
 | 3 | React 19 + TypeScript + Vite UI, plain CSS: live Pipeline bar (SSE), "Run demo" button, Process map (React Flow), Findings, Spec (+ approve/reject proposals), Ask (example chips + "How the agent got this answer"). Loading, empty and error states everywhere | – |
 | 4 | One command: `docker compose up` starts postgres, redis, api, worker, web; `make demo` starts and seeds, prints the URL. Works from a fresh clone with only `GEMINI_API_KEY` in `.env` | – |
