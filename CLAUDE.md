@@ -11,7 +11,7 @@ The owner is learning Go with this project and will explain it in interviews. **
 - **PostgreSQL 16 + pgvector** (`pgvector/pgvector:pg16`), **Redis 7.4** (streams).
 - **React 19 + TypeScript + Vite**, React Flow.
 - **Gemini** via `google.golang.org/genai` (Go) and the Google Gen AI Python SDK. Model names only from `GEMINI_MODEL` / `GEMINI_EMBED_MODEL`.
-- Docker Compose, GitHub Actions. (Terraform/GCP: only if asked.)
+- Docker Compose, GitHub Actions (`.github/workflows/ci.yml`: Go vet + golangci-lint + tests with Postgres/Redis services; worker pytest; web typecheck + build). (Terraform/GCP: only if asked.)
 
 Approved Go libraries: `pgx/v5`, `golang-migrate`, `go-redis/v9`, `google.golang.org/genai`. **Ask before adding any other dependency.**
 
@@ -195,7 +195,7 @@ Goal: a complete, shareable version with a UI and a strong README.
 | 3 | React 19 + TypeScript + Vite UI, plain CSS: live Pipeline bar (SSE), "Run demo" button, Process map (React Flow), Findings, Spec (+ approve/reject proposals), Ask (example chips + "How the agent got this answer"). Loading, empty and error states everywhere | done |
 | 4 | One command: `docker compose up` starts postgres, redis, api, worker, web; `make demo` starts and seeds, prints the URL. Works from a fresh clone with only `GEMINI_API_KEY` in `.env` | done |
 | 5 | README: screenshot, problem, Mermaid architecture + sequence diagrams, page screenshots (`docs/screenshots/`), 3-command quick start, R1–R6 results across 3 seeds, agent safety rules with their tests, stack, structure, tests | done |
-| 6 | Final checks: Go tests, pytest, lint, frontend build pass; CI runs all; no secrets in repo or history | – |
+| 6 | Final checks: Go tests, pytest, lint, frontend build pass; CI runs all; no secrets in repo or history | done |
 
 Out of scope for now: Redis session history, Firedrill evaluation, Terraform/GCP.
 
